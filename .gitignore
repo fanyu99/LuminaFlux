@@ -1,0 +1,42 @@
+# Python and generated build output
+.venv/
+venv/
+/build/
+/dist/
+/out/
+*.egg-info/
+*.spec
+*.exe
+*.msi
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local
+config.local.*
+credentials.json
+secrets.json
+secrets/
+.aws/
+.ssh/
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editor and local tools
+.vscode/
+.idea/
+.agents/
+.codex/
+Thumbs.db
+.DS_Store
