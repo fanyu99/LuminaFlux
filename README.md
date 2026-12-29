@@ -2,6 +2,16 @@
 
 轻量级 Windows 桌面灵动岛 / 媒体控制浮窗，基于 **Python + pywebview + 事件驱动 Windows SMTC + WebGL2**。
 
+## 效果演示
+
+### 胶囊态（灵动岛）
+![LuminaFlux 胶囊态演示](docs/demos/demo-pill.webp)
+
+### 卡片态与桌面悬浮效果
+| 展开卡片与同步滚动歌词 | 桌面悬浮效果 |
+| :---: | :---: |
+| ![LuminaFlux 卡片态与滚动歌词演示](docs/demos/demo-card-lyrics.webp) | ![LuminaFlux 桌面悬浮效果演示](docs/demos/demo-desktop-card.webp) |
+
 ## 核心特性
 - **真透明无边框置顶浮窗**：默认以「灵动岛胶囊态」停靠在屏幕顶部居中，悬停约 0.35s 展开为卡片态，移出约 2.5s 自动收起，支持图钉固定与贴边迷你球。
 - **低延迟事件驱动 SMTC**：常驻单一后台 SMTC 会话监听，毫秒级推送歌名、歌手、专辑、真实专辑封面、播放进度与状态，消除状态回退和高延迟。
@@ -20,3 +30,6 @@
    ```powershell
    .\.venv\Scripts\python.exe main.py
    ```
+
+## 开源协议
+本项目基于 [MIT License](LICENSE) 开源。
