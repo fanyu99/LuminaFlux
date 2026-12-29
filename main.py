@@ -1,10 +1,11 @@
-"""Windows 流体云桌面浮窗 (pywebview + 事件驱动 SMTC + 同步滚动歌词 + 系统托盘).
+"""LuminaFlux Windows 桌面浮窗 (pywebview + 事件驱动 SMTC + 同步滚动歌词 + 系统托盘).
 
 支持多音源自动跟随/锁定（QQ音乐、Edge/Chrome 网页、Spotify 等任何接入 Windows SMTC 的应用），
 无边框亚克力真透明置顶灵动岛胶囊，配备 Liquid Glass 动态背景与多模式主题配色（霓虹熔岩 / 封面自适应 / Windows 系统主题）。
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ import webview
 from backend.config import (
     clear_custom_background_image,
     get_autostart,
+    get_resource_path,
     load_config,
     load_custom_background_data_url,
     save_config,
@@ -48,10 +50,17 @@ def _force_native_black(native: Any) -> None:
     """Paint the WinForms host black on its UI thread (black == transparent glass under DWM)."""
     try:
         from System import Action
-        from System.Drawing import Color
+        from System.Drawing import Color, Icon
+
+        ico_path = get_resource_path("assets", "luminaflux.ico")
 
         def _apply() -> None:
             native.BackColor = Color.Black
+            if os.path.isfile(ico_path):
+                try:
+                    native.Icon = Icon(ico_path)
+                except Exception:
+                    pass
             native.Invalidate(True)
 
         if getattr(native, "InvokeRequired", False):
@@ -474,14 +483,17 @@ class _BridgeProxy:
 
 
 def main() -> None:
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    html_path = os.path.join(base_dir, "frontend", "index.html")
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LuminaFlux.App")
+    except Exception:
+        pass
+    html_path = get_resource_path("frontend", "index.html")
     app = FluidCloudApp()
     api = _BridgeProxy(app)
     x, y = app._initial_position()
 
     win = webview.create_window(
-        "流体云",
+        "LuminaFlux",
         url=html_path,
         js_api=api,
         width=INITIAL_PILL_W,

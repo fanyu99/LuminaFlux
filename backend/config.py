@@ -15,9 +15,11 @@ try:
 except Exception:
     winreg = None
 
-APP_NAME = "FluidCloudWindows"
+APP_NAME = "LuminaFlux"
+LEGACY_APP_NAME = "FluidCloudWindows"
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _CONFIG_LOCK = threading.Lock()
+_MIGRATED = False
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "themeMode": "plasma",    # "plasma" | "adaptive" | "system"
@@ -25,7 +27,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "liquidOpacity": 0.78,    # 0.0 .. 1.0
     "bgOpacity": 0.45,        # 0.0 .. 1.0
     "bgImageMode": "none",    # "none" | "custom" | "cover"
-    "bgImagePath": "",        # path under %LOCALAPPDATA%\FluidCloudWindows\backgrounds
+    "bgImagePath": "",        # path under %LOCALAPPDATA%\LuminaFlux\backgrounds
     "bgRoiPill": {"cx": 0.5, "cy": 0.5, "zoom": 1.0},
     "bgRoiCard": {"cx": 0.5, "cy": 0.5, "zoom": 1.0},
     "blur": 3.0,              # strictly >= 1.0 .. 20.0
@@ -54,13 +56,76 @@ _BG_MIME_MAP = {
 }
 
 
+def get_resource_path(*parts: str) -> str:
+    """Resolve a bundled resource path for both dev runs and PyInstaller onefile."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, *parts)
+
+
+def _migrate_legacy_app_data(new_dir: str, legacy_dir: str) -> None:
+    """Non-destructively migrate legacy FluidCloudWindows user data into LuminaFlux."""
+    global _MIGRATED
+    if _MIGRATED:
+        return
+    _MIGRATED = True
+    try:
+        if os.path.abspath(new_dir) == os.path.abspath(legacy_dir) or not os.path.isdir(legacy_dir):
+            return
+        new_cfg = os.path.join(new_dir, "config.json")
+        if os.path.exists(new_cfg):
+            return
+
+        # Copy subdirectories (backgrounds, lyrics_cache) if not already present
+        for sub in ("backgrounds", "lyrics_cache"):
+            src_sub = os.path.join(legacy_dir, sub)
+            dst_sub = os.path.join(new_dir, sub)
+            if os.path.isdir(src_sub) and not os.path.exists(dst_sub):
+                try:
+                    shutil.copytree(src_sub, dst_sub)
+                except Exception:
+                    pass
+
+        # Copy and patch config.json if present
+        legacy_cfg = os.path.join(legacy_dir, "config.json")
+        if os.path.isfile(legacy_cfg):
+            try:
+                with open(legacy_cfg, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    bg_path = data.get("bgImagePath")
+                    if isinstance(bg_path, str) and bg_path:
+                        legacy_abs = os.path.abspath(legacy_dir)
+                        bg_abs = os.path.abspath(bg_path)
+                        try:
+                            if os.path.commonpath([legacy_abs, bg_abs]) == legacy_abs:
+                                rel = os.path.relpath(bg_abs, legacy_abs)
+                                migrated_bg = os.path.join(new_dir, rel)
+                                if os.path.isfile(migrated_bg):
+                                    data["bgImagePath"] = migrated_bg
+                        except Exception:
+                            pass
+                    with open(new_cfg, "w", encoding="utf-8") as f:
+                        json.dump(data, f, ensure_ascii=False, indent=2)
+            except Exception:
+                try:
+                    shutil.copy2(legacy_cfg, new_cfg)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def get_app_data_dir() -> str:
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         base = os.path.join(local_app_data, APP_NAME)
+        legacy = os.path.join(local_app_data, LEGACY_APP_NAME)
     else:
-        base = os.path.join(os.path.expanduser("~"), ".fluid_cloud_windows")
+        home = os.path.expanduser("~")
+        base = os.path.join(home, ".luminaflux")
+        legacy = os.path.join(home, ".fluid_cloud_windows")
     os.makedirs(base, exist_ok=True)
+    _migrate_legacy_app_data(base, legacy)
     return base
 
 
@@ -288,8 +353,25 @@ def get_autostart() -> bool:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, APP_NAME)
             return bool(val)
+    except FileNotFoundError:
+        pass
     except Exception:
         return False
+
+    # Check and migrate legacy FluidCloudWindows autostart entry
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+            legacy_val, _ = winreg.QueryValueEx(key, LEGACY_APP_NAME)
+            if legacy_val:
+                winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, _get_autostart_command())
+                try:
+                    winreg.DeleteValue(key, LEGACY_APP_NAME)
+                except FileNotFoundError:
+                    pass
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def set_autostart(enabled: bool, script_path: str | None = None) -> bool:
@@ -304,6 +386,10 @@ def set_autostart(enabled: bool, script_path: str | None = None) -> bool:
                     winreg.DeleteValue(key, APP_NAME)
                 except FileNotFoundError:
                     pass
+            try:
+                winreg.DeleteValue(key, LEGACY_APP_NAME)
+            except FileNotFoundError:
+                pass
         return get_autostart()
     except Exception:
         return get_autostart()

@@ -163,7 +163,7 @@ def _fetch_from_lrclib(title: str, artist: str) -> list[dict[str, Any]]:
         q = urllib.parse.urlencode(params)
         items = _http_get_json(
             f"https://lrclib.net/api/search?{q}",
-            headers={"User-Agent": "FluidCloudWindows/1.0"},
+            headers={"User-Agent": "LuminaFlux/1.0"},
         )
         if not isinstance(items, list):
             return []
