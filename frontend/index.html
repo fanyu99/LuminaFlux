@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>流体云</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="stage" class="stage">
+    <div id="stage3d" class="stage-3d">
+    <div id="cloudShell" class="liquid-cloud mode-pill float-card float-cycle-a" data-mode="pill">
+      <div id="bgImageLayer" class="bg-image-layer hidden" aria-hidden="true">
+        <img id="bgImageEl" class="bg-image-el" alt="" />
+      </div>
+      <canvas id="glCanvas"></canvas>
+      <!-- VIEW 1: PILL (胶囊态 - 默认启动态，展示单行实时同步歌词) -->
+      <div id="pillView" class="view pill-view">
+        <div class="depth-layer layer-z42">
+          <div class="pill-cover-wrap float-card float-cycle-b sub-float">
+            <img id="pillCover" class="cover-img hidden" alt="" />
+            <div id="pillCoverFallback" class="cover-fallback" aria-hidden="true">
+              <svg viewBox="0 0 24 24" class="icon"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            </div>
+            <span id="pillSourceDot" class="source-dot"></span>
+          </div>
+        </div>
+
+        <div class="pill-text depth-layer layer-z18">
+          <div id="pillTitle" class="pill-title">未检测到媒体播放</div>
+          <div id="pillSub" class="pill-sub">打开 QQ音乐 / 浏览器播放即可连接</div>
+        </div>
+
+        <div id="pillWave" class="wave-bars depth-layer layer-z42">
+          <span></span><span></span><span></span><span></span>
+        </div>
+
+        <div class="depth-layer layer-z64">
+          <button id="pillPlayBtn" class="icon-btn pill-play-btn" title="播放 / 暂停">
+            <svg id="pillPlayIcon" viewBox="0 0 24 24" class="icon fill"><polygon points="6,4 20,12 6,20"/></svg>
+          </button>
+        </div>
+
+        <div class="depth-layer layer-z42">
+          <button id="pillBubbleBtn" class="icon-btn pill-mini-btn" title="收束为贴边迷你球">
+            <svg viewBox="0 0 24 24" class="icon xs"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- VIEW 2: EXPANDED CARD (展开卡片态 - 完整原生 SMTC 控制 + 滚动歌词 + 一键打开音源) -->
+      <div id="cardView" class="view card-view hidden">
+        <div id="cardDragHandle" class="drag-handle" title="按住此处拖动流体云"><span></span></div>
+        <div class="card-header depth-layer layer-z42">
+          <button id="sourceBtn" class="source-pill" title="切换 / 锁定媒体源">
+            <span id="sourceDot" class="source-dot inline"></span>
+            <span id="sourceName">未检测到媒体源</span>
+            <svg viewBox="0 0 24 24" class="icon xs"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+
+          <div class="header-actions">
+            <button id="pinBtn" class="icon-btn sm" title="固定展开 / 取消固定">
+              <svg viewBox="0 0 24 24" class="icon xs"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+            </button>
+            <button id="settingsBtn" class="icon-btn sm" title="外观设置">
+              <svg viewBox="0 0 24 24" class="icon xs"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+            <button id="collapseBtn" class="icon-btn sm" title="收起为胶囊">
+              <svg viewBox="0 0 24 24" class="icon xs"><polyline points="18 15 12 9 6 15"/></svg>
+            </button>
+            <button id="bubbleBtn" class="icon-btn sm" title="收束为贴边迷你球">
+              <svg viewBox="0 0 24 24" class="icon xs"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Source Picker Popover -->
+        <div id="sourcePopover" class="popover depth-layer layer-z64 hidden">
+          <div class="popover-title">选择要控制的媒体源</div>
+          <div id="sourceList" class="source-list"></div>
+        </div>
+
+        <!-- Main Track Row -->
+        <div class="track-row depth-layer layer-z42">
+          <div class="card-cover-wrap float-card float-cycle-b sub-float">
+            <div class="cover-aura"></div>
+            <img id="cardCover" class="cover-img hidden" alt="" />
+            <div id="cardCoverFallback" class="cover-fallback lg" aria-hidden="true">
+              <svg viewBox="0 0 24 24" class="icon lg"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            </div>
+          </div>
+
+          <div class="track-meta">
+            <div id="cardTitle" class="card-title">未检测到媒体播放</div>
+            <div id="cardArtist" class="card-artist">等待系统 SMTC 媒体会话...</div>
+            <div id="cardInlineLyric" class="card-inline-lyric"></div>
+          </div>
+        </div>
+
+        <!-- Expandable Scrolling Lyrics Panel -->
+        <div id="lyricsPanel" class="lyrics-panel depth-layer layer-z18 hidden">
+          <div id="lyricsContent" class="lyrics-content"></div>
+        </div>
+
+        <!-- Progress Bar (read-only when source SMTC does not expose seek) -->
+        <div class="progress-wrap depth-layer layer-z18">
+          <div id="progressBarTrack" class="progress-track" title="当前音源未向 SMTC 开放进度拖动">
+            <div id="progressFill" class="progress-fill"></div>
+            <input id="progressSeek" type="range" min="0" max="100" step="0.1" value="0" class="progress-seek hidden" aria-label="播放进度" />
+          </div>
+          <div class="progress-times">
+            <span id="timeCurrent">00:00</span>
+            <span id="timeDuration">00:00</span>
+          </div>
+        </div>
+
+        <!-- Pure Native SMTC Controls Row -->
+        <div class="controls-row">
+          <div class="depth-layer layer-z42">
+            <button id="lyricsToggleBtn" class="icon-btn md" title="展开 / 收起滚动歌词">
+              <svg viewBox="0 0 24 24" class="icon sm"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+            </button>
+          </div>
+
+          <div class="depth-layer layer-z42">
+            <button id="prevBtn" class="icon-btn md" title="上一首">
+              <svg viewBox="0 0 24 24" class="icon sm fill"><polygon points="19,20 9,12 19,4"/><line x1="5" y1="19" x2="5" y2="5" stroke-width="2.2"/></svg>
+            </button>
+          </div>
+
+          <div class="depth-layer layer-z64">
+            <button id="mainPlayBtn" class="play-fab" title="播放 / 暂停">
+              <svg id="mainPlayIcon" viewBox="0 0 24 24" class="icon md fill"><polygon points="6,4 20,12 6,20"/></svg>
+            </button>
+          </div>
+
+          <div class="depth-layer layer-z42">
+            <button id="nextBtn" class="icon-btn md" title="下一首">
+              <svg viewBox="0 0 24 24" class="icon sm fill"><polygon points="5,4 15,12 5,20"/><line x1="19" y1="5" x2="19" y2="19" stroke-width="2.2"/></svg>
+            </button>
+          </div>
+
+          <div class="depth-layer layer-z42">
+            <button id="openAppBtn" class="icon-btn md" title="一键打开 / 关闭媒体主窗口">
+              <svg viewBox="0 0 24 24" class="icon sm"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="7" cy="6.5" r="0.8" fill="currentColor"/><circle cx="10" cy="6.5" r="0.8" fill="currentColor"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Liquid Glass Appearance Settings Popover -->
+        <div id="settingsPopover" class="popover settings-popover depth-layer layer-z64 hidden">
+          <div class="settings-theme-row">
+            <div class="swatches">
+              <span id="swatchBase" class="swatch" title="底色 Base"></span>
+              <span id="swatchPrimary" class="swatch" title="主色 Primary"></span>
+              <span id="swatchSecondary" class="swatch" title="副色 Secondary"></span>
+              <span id="swatchAccent" class="swatch" title="点缀 Accent"></span>
+            </div>
+            <span id="themeLabel" class="theme-label">霓虹熔岩</span>
+          </div>
+
+          <div id="settingsFlickable" class="settings-flickable">
+            <!-- Theme Mode Liquid Glass ComboBox -->
+            <div class="combo-row">
+              <span class="combo-field-label">主题配色</span>
+              <div id="themeCombo" class="liquid-combo">
+                <button
+                  id="themeComboTrigger"
+                  type="button"
+                  class="liquid-combo-trigger"
+                  role="combobox"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  aria-controls="themeComboMenu"
+                >
+                  <span class="combo-trigger-left">
+                    <span id="themeComboDot" class="combo-dot dot-plasma"></span>
+                    <span id="themeComboLabel" class="combo-label">霓虹熔岩</span>
+                  </span>
+                  <svg class="combo-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+                <div id="themeComboMenu" class="liquid-combo-menu" role="listbox" aria-label="主题配色模式">
+                  <button type="button" class="liquid-combo-option active" role="option" aria-selected="true" data-value="plasma">
+                    <span class="combo-option-left">
+                      <span class="combo-dot dot-plasma"></span>
+                      <span>霓虹熔岩</span>
+                    </span>
+                    <span class="combo-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button type="button" class="liquid-combo-option" role="option" aria-selected="false" data-value="adaptive">
+                    <span class="combo-option-left">
+                      <span class="combo-dot dot-adaptive"></span>
+                      <span>自适应动态调整</span>
+                    </span>
+                    <span class="combo-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button type="button" class="liquid-combo-option" role="option" aria-selected="false" data-value="system">
+                    <span class="combo-option-left">
+                      <span class="combo-dot dot-system"></span>
+                      <span>系统主题配色</span>
+                    </span>
+                    <span class="combo-check" aria-hidden="true">✓</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Background Image Source & ROI Settings -->
+            <div class="bg-settings-section">
+              <div class="slider-head"><span>背景图片</span><span id="valBgModeLabel">无底图</span></div>
+              <div id="bgModeSeg" class="seg-control" role="radiogroup" aria-label="背景图片来源">
+                <button type="button" class="seg-btn active" data-mode="none">无底图</button>
+                <button type="button" class="seg-btn" data-mode="custom">自定义图片</button>
+                <button type="button" class="seg-btn" data-mode="cover">跟随封面</button>
+              </div>
+
+              <div id="bgCustomActions" class="bg-custom-actions hidden">
+                <button type="button" id="chooseBgBtn" class="chip-btn">选择图片</button>
+                <button type="button" id="clearBgBtn" class="chip-btn chip-btn-ghost hidden">清除</button>
+              </div>
+
+              <div id="roiEditor" class="roi-editor hidden">
+                <div class="roi-header">
+                  <div class="roi-tabs" role="tablist" aria-label="ROI 预览模式">
+                    <button type="button" class="roi-tab active" data-target="card" role="tab" aria-selected="true">卡片区域</button>
+                    <button type="button" class="roi-tab" data-target="pill" role="tab" aria-selected="false">胶囊区域</button>
+                  </div>
+                  <button type="button" id="resetRoiBtn" class="roi-reset-btn">重置</button>
+                </div>
+                <div id="roiPreviewStage" class="roi-preview-stage" title="拖动调整显示区域，滚轮缩放">
+                  <img id="roiPreviewImg" class="roi-preview-img" alt="" />
+                  <div id="roiCropBox" class="roi-crop-box">
+                    <span class="roi-crosshair" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>区域缩放</span><span id="valRoiZoom">1.00x</span></div>
+                  <input id="sliderRoiZoom" type="range" min="1.00" max="4.00" step="0.05" value="1.00" class="glass-range" />
+                </div>
+              </div>
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>底图不透明度</span><span id="valBgOpacity">45%</span></div>
+              <input id="sliderBgOpacity" type="range" min="0" max="100" step="1" value="45" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>液态玻璃不透明度</span><span id="valLiquidOpacity">78%</span></div>
+              <input id="sliderLiquidOpacity" type="range" min="0" max="100" step="1" value="78" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>毛玻璃模糊度 (≥ 1px)</span><span id="valBlur">3.0px</span></div>
+              <input id="sliderBlur" type="range" min="1" max="20" step="0.5" value="3" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>流体流速</span><span id="valSpeed">0.55</span></div>
+              <input id="sliderSpeed" type="range" min="0.05" max="1.80" step="0.05" value="0.55" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>玻璃折射深度</span><span id="valRefract">0.65</span></div>
+              <input id="sliderRefract" type="range" min="0.10" max="1.50" step="0.05" value="0.65" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>棱镜色散强度</span><span id="valDispersion">0.80</span></div>
+              <input id="sliderDispersion" type="range" min="0.00" max="2.00" step="0.05" value="0.80" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>高光泽镜面反射</span><span id="valGloss">1.15</span></div>
+              <input id="sliderGloss" type="range" min="0.20" max="2.00" step="0.05" value="1.15" class="glass-range" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-head"><span>磨砂雾化质感</span><span id="valFrost">0.28</span></div>
+              <input id="sliderFrost" type="range" min="0.00" max="0.80" step="0.02" value="0.28" class="glass-range" />
+            </div>
+
+            <div class="toggle-row">
+              <span>液态动态背景</span>
+              <label class="mood-switch" aria-label="液态动态背景">
+                <input id="toggleLiquidDynamic" type="checkbox" checked />
+                <span class="mood-track">
+                  <span class="mood-thumb">
+                    <svg class="mood-face" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle class="mood-blush" cx="5.5" cy="14" r="2" />
+                      <circle class="mood-blush" cx="18.5" cy="14" r="2" />
+                      <circle class="mood-eye" cx="8.5" cy="9.5" r="1.6" />
+                      <circle class="mood-eye" cx="15.5" cy="9.5" r="1.6" />
+                      <path class="mood-mouth" d="M 7 17 Q 12 13 17 17" />
+                    </svg>
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <span>悬停自动展开</span>
+              <label class="mood-switch" aria-label="悬停自动展开">
+                <input id="toggleHoverExpand" type="checkbox" checked />
+                <span class="mood-track">
+                  <span class="mood-thumb">
+                    <svg class="mood-face" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle class="mood-blush" cx="5.5" cy="14" r="2" />
+                      <circle class="mood-blush" cx="18.5" cy="14" r="2" />
+                      <circle class="mood-eye" cx="8.5" cy="9.5" r="1.6" />
+                      <circle class="mood-eye" cx="15.5" cy="9.5" r="1.6" />
+                      <path class="mood-mouth" d="M 7 17 Q 12 13 17 17" />
+                    </svg>
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <span>反重力悬浮动效</span>
+              <label class="mood-switch" aria-label="反重力悬浮动效">
+                <input id="toggleFloatMotion" type="checkbox" checked />
+                <span class="mood-track">
+                  <span class="mood-thumb">
+                    <svg class="mood-face" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle class="mood-blush" cx="5.5" cy="14" r="2" />
+                      <circle class="mood-blush" cx="18.5" cy="14" r="2" />
+                      <circle class="mood-eye" cx="8.5" cy="9.5" r="1.6" />
+                      <circle class="mood-eye" cx="15.5" cy="9.5" r="1.6" />
+                      <path class="mood-mouth" d="M 7 17 Q 12 13 17 17" />
+                    </svg>
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <span>开机自动启动</span>
+              <label class="mood-switch" aria-label="开机自动启动">
+                <input id="toggleAutostart" type="checkbox" />
+                <span class="mood-track">
+                  <span class="mood-thumb">
+                    <svg class="mood-face" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle class="mood-blush" cx="5.5" cy="14" r="2" />
+                      <circle class="mood-blush" cx="18.5" cy="14" r="2" />
+                      <circle class="mood-eye" cx="8.5" cy="9.5" r="1.6" />
+                      <circle class="mood-eye" cx="15.5" cy="9.5" r="1.6" />
+                      <path class="mood-mouth" d="M 7 17 Q 12 13 17 17" />
+                    </svg>
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="settings-actions">
+              <button id="resetPosBtn" class="chip-btn">重置到顶部居中</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 3: MINI EDGE BUBBLE (贴边迷你球 - 仅展示封面与播放动态状态，不展示歌词) -->
+      <div id="bubbleView" class="view bubble-view hidden">
+        <span id="bubblePulseRing" class="bubble-pulse-ring"></span>
+        <div class="depth-layer layer-z18 bubble-ring-stage">
+          <svg class="bubble-ring" viewBox="0 0 60 60">
+            <circle cx="30" cy="30" r="26" fill="none" stroke="rgba(255,255,255,0.20)" stroke-width="2.2"/>
+            <circle id="bubbleProgressRing" cx="30" cy="30" r="26" fill="none" stroke="var(--accent-1)" stroke-width="2.6"
+                    stroke-linecap="round" stroke-dasharray="163.36" stroke-dashoffset="163.36"/>
+          </svg>
+        </div>
+        <div class="depth-layer layer-z42 bubble-cover-stage">
+          <img id="bubbleCover" class="bubble-cover spin-slow paused-spin hidden" alt="" />
+          <div id="bubbleCoverFallback" class="bubble-cover fallback" aria-hidden="true">
+            <svg viewBox="0 0 24 24" class="icon sm"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          </div>
+        </div>
+        <div class="depth-layer layer-z64 bubble-wave-stage">
+          <div id="bubbleWave" class="bubble-wave float-card float-cycle-b sub-float-xs">
+            <span></span><span></span><span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script src="liquid_gl.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

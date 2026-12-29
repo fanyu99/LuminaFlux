@@ -1,0 +1,309 @@
+"""Persistent JSON configuration and Windows autostart registry helper."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+from typing import Any
+
+try:
+    import winreg
+except Exception:
+    winreg = None
+
+APP_NAME = "FluidCloudWindows"
+RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_CONFIG_LOCK = threading.Lock()
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "themeMode": "plasma",    # "plasma" | "adaptive" | "system"
+    "glassAlpha": 0.78,       # legacy alias synced with liquidOpacity (0.0 .. 1.0)
+    "liquidOpacity": 0.78,    # 0.0 .. 1.0
+    "bgOpacity": 0.45,        # 0.0 .. 1.0
+    "bgImageMode": "none",    # "none" | "custom" | "cover"
+    "bgImagePath": "",        # path under %LOCALAPPDATA%\FluidCloudWindows\backgrounds
+    "bgRoiPill": {"cx": 0.5, "cy": 0.5, "zoom": 1.0},
+    "bgRoiCard": {"cx": 0.5, "cy": 0.5, "zoom": 1.0},
+    "blur": 3.0,              # strictly >= 1.0 .. 20.0
+    "liquidDynamic": True,
+    "liquidSpeed": 0.55,      # 0.05 .. 1.80
+    "refract": 0.65,          # 0.10 .. 1.50
+    "dispersion": 0.80,       # 0.00 .. 2.00
+    "gloss": 1.15,            # 0.20 .. 2.00
+    "frost": 0.28,            # 0.00 .. 0.80
+    "pinned": False,
+    "showLyricsPanel": False,
+    "hoverExpand": True,
+    "floatEnabled": True,
+    "posX": None,             # None = top-center of primary work area
+    "posY": 10,
+    "preferredAppId": None,   # None = auto-follow playing session
+}
+
+_BG_MIME_MAP = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".gif": "image/gif",
+}
+
+
+def get_app_data_dir() -> str:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        base = os.path.join(local_app_data, APP_NAME)
+    else:
+        base = os.path.join(os.path.expanduser("~"), ".fluid_cloud_windows")
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+def get_config_path() -> str:
+    return os.path.join(get_app_data_dir(), "config.json")
+
+
+def get_backgrounds_dir() -> str:
+    bg_dir = os.path.join(get_app_data_dir(), "backgrounds")
+    os.makedirs(bg_dir, exist_ok=True)
+    return bg_dir
+
+
+def _normalize_roi(val: Any) -> dict[str, float]:
+    if not isinstance(val, dict):
+        return {"cx": 0.5, "cy": 0.5, "zoom": 1.0}
+    return {
+        "cx": round(_clamp_float(val.get("cx"), 0.0, 1.0, 0.5), 4),
+        "cy": round(_clamp_float(val.get("cy"), 0.0, 1.0, 0.5), 4),
+        "zoom": round(_clamp_float(val.get("zoom"), 1.0, 4.0, 1.0), 2),
+    }
+
+
+def load_custom_background_data_url(path: str) -> str:
+    if not path or not isinstance(path, str) or not os.path.isfile(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower()
+    mime = _BG_MIME_MAP.get(ext, "image/png")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        if not raw:
+            return ""
+        b64 = base64.b64encode(raw).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+    except Exception:
+        return ""
+
+
+def save_custom_background_image(src_path: str) -> tuple[str, str]:
+    if not src_path or not os.path.isfile(src_path):
+        raise FileNotFoundError(f"Background image not found: {src_path}")
+    bg_dir = get_backgrounds_dir()
+    ext = os.path.splitext(src_path)[1].lower()
+    if ext not in _BG_MIME_MAP:
+        ext = ".png"
+    dest_path = os.path.join(bg_dir, f"custom_bg{ext}")
+    src_abs = os.path.abspath(src_path)
+    dest_abs = os.path.abspath(dest_path)
+
+    for entry in os.listdir(bg_dir):
+        if entry.startswith("custom_bg."):
+            candidate = os.path.abspath(os.path.join(bg_dir, entry))
+            if candidate != src_abs and os.path.isfile(candidate):
+                try:
+                    os.remove(candidate)
+                except Exception:
+                    pass
+
+    if src_abs != dest_abs:
+        shutil.copy2(src_abs, dest_abs)
+    data_url = load_custom_background_data_url(dest_abs)
+    return dest_abs, data_url
+
+
+def clear_custom_background_image(path: str) -> None:
+    bg_dir = os.path.abspath(get_backgrounds_dir())
+    if path and isinstance(path, str):
+        target = os.path.abspath(path)
+        try:
+            if os.path.commonpath([bg_dir, target]) == bg_dir and os.path.isfile(target):
+                os.remove(target)
+        except Exception:
+            pass
+    try:
+        for entry in os.listdir(bg_dir):
+            if entry.startswith("custom_bg."):
+                candidate = os.path.join(bg_dir, entry)
+                if os.path.isfile(candidate):
+                    os.remove(candidate)
+    except Exception:
+        pass
+
+
+def _clamp_float(val: Any, low: float, high: float, default: float) -> float:
+    try:
+        f = float(val)
+    except Exception:
+        return default
+    if f != f:  # NaN
+        return default
+    return max(low, min(high, f))
+
+
+def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    raw_dict = data if isinstance(data, dict) else {}
+    if raw_dict:
+        cfg.update(raw_dict)
+
+    theme_mode = str(cfg.get("themeMode", "plasma"))
+    cfg["themeMode"] = theme_mode if theme_mode in {"plasma", "adaptive", "system"} else "plasma"
+
+    # Migrate legacy glassAlpha -> liquidOpacity when liquidOpacity is absent
+    if "liquidOpacity" not in raw_dict and "glassAlpha" in raw_dict:
+        cfg["liquidOpacity"] = raw_dict["glassAlpha"]
+    elif "liquidOpacity" in raw_dict:
+        cfg["liquidOpacity"] = raw_dict["liquidOpacity"]
+    elif "glassAlpha" in raw_dict:
+        cfg["liquidOpacity"] = raw_dict["glassAlpha"]
+
+    cfg["liquidOpacity"] = round(_clamp_float(cfg.get("liquidOpacity"), 0.0, 1.0, 0.78), 3)
+    cfg["glassAlpha"] = cfg["liquidOpacity"]
+    cfg["bgOpacity"] = round(_clamp_float(cfg.get("bgOpacity"), 0.0, 1.0, 0.45), 3)
+
+    bg_mode = str(cfg.get("bgImageMode", "none"))
+    cfg["bgImageMode"] = bg_mode if bg_mode in {"none", "custom", "cover"} else "none"
+    bg_path = cfg.get("bgImagePath", "")
+    cfg["bgImagePath"] = str(bg_path) if bg_path else ""
+    cfg["bgRoiPill"] = _normalize_roi(cfg.get("bgRoiPill"))
+    cfg["bgRoiCard"] = _normalize_roi(cfg.get("bgRoiCard"))
+
+    # Strictly enforce blur >= 1.0 (never 0)
+    cfg["blur"] = round(_clamp_float(cfg.get("blur"), 1.0, 20.0, 3.0), 1)
+    cfg["liquidDynamic"] = bool(cfg.get("liquidDynamic", True))
+    cfg["liquidSpeed"] = round(_clamp_float(cfg.get("liquidSpeed"), 0.05, 1.80, 0.55), 2)
+    cfg["refract"] = round(_clamp_float(cfg.get("refract"), 0.10, 1.50, 0.65), 2)
+    cfg["dispersion"] = round(_clamp_float(cfg.get("dispersion"), 0.00, 2.00, 0.80), 2)
+    cfg["gloss"] = round(_clamp_float(cfg.get("gloss"), 0.20, 2.00, 1.15), 2)
+    cfg["frost"] = round(_clamp_float(cfg.get("frost"), 0.00, 0.80, 0.28), 2)
+    cfg.pop("waterFill", None)
+    cfg.pop("wobbleElasticity", None)
+    cfg.pop("spectrumSensitivity", None)
+    cfg["pinned"] = bool(cfg.get("pinned", False))
+    cfg["showLyricsPanel"] = bool(cfg.get("showLyricsPanel", False))
+    cfg["hoverExpand"] = bool(cfg.get("hoverExpand", True))
+    cfg["floatEnabled"] = bool(cfg.get("floatEnabled", True))
+
+    pos_x = cfg.get("posX")
+    if pos_x is not None:
+        try:
+            cfg["posX"] = int(round(float(pos_x)))
+        except Exception:
+            cfg["posX"] = None
+    try:
+        cfg["posY"] = int(round(float(cfg.get("posY", 10))))
+    except Exception:
+        cfg["posY"] = 10
+
+    pref = cfg.get("preferredAppId")
+    cfg["preferredAppId"] = str(pref) if pref else None
+    return cfg
+
+
+def _load_config_unlocked() -> dict[str, Any]:
+    path = get_config_path()
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            return normalize_config(raw)
+        except Exception:
+            pass
+    return normalize_config({})
+
+
+def load_config() -> dict[str, Any]:
+    with _CONFIG_LOCK:
+        return _load_config_unlocked()
+
+
+def save_config(updates: dict[str, Any]) -> dict[str, Any]:
+    with _CONFIG_LOCK:
+        current = _load_config_unlocked()
+        if isinstance(updates, dict):
+            current.update(updates)
+        normalized = normalize_config(current)
+        path = get_config_path()
+        tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        payload = json.dumps(normalized, ensure_ascii=False, indent=2)
+        for attempt in range(4):
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                time.sleep(0.03 * (attempt + 1))
+                if attempt == 3:
+                    try:
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(payload)
+                    except Exception:
+                        pass
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+        return normalized
+
+
+def _get_autostart_command(script_path: str | None = None) -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    if script_path is None:
+        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script_path = os.path.join(project_dir, "main.py")
+    project_dir = os.path.dirname(os.path.abspath(script_path))
+    venv_pythonw = os.path.join(project_dir, ".venv", "Scripts", "pythonw.exe")
+    if os.path.isfile(venv_pythonw):
+        exe = venv_pythonw
+    else:
+        py_dir = os.path.dirname(sys.executable)
+        pyw = os.path.join(py_dir, "pythonw.exe")
+        exe = pyw if os.path.isfile(pyw) else sys.executable
+    return f'"{exe}" "{script_path}"'
+
+
+def get_autostart() -> bool:
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, APP_NAME)
+            return bool(val)
+    except Exception:
+        return False
+
+
+def set_autostart(enabled: bool, script_path: str | None = None) -> bool:
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, _get_autostart_command(script_path))
+            else:
+                try:
+                    winreg.DeleteValue(key, APP_NAME)
+                except FileNotFoundError:
+                    pass
+        return get_autostart()
+    except Exception:
+        return get_autostart()
