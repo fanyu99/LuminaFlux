@@ -184,9 +184,9 @@ def enable_acrylic_backdrop(
     if not hwnd:
         return
     if _composition_active.get(hwnd):
+        _disable_system_backdrop(hwnd)
         _composition_backdrop.set_visible(hwnd, bool(visible))
         if visible:
-            _disable_system_backdrop(hwnd)
             _composition_backdrop.update_blur(hwnd, blur_strength_to_sigma(blur_strength))
         return
     if not visible:
@@ -273,22 +273,10 @@ def force_black_backdrop(hwnd: int) -> None:
         except Exception:
             pass
 
-def configure_floating_window(
-    hwnd: int,
-    is_dark: bool = True,
-    radius_px: int = 27,
-    blur_strength: float = 3.0,
-    pad_px: int = 0,
-) -> None:
+def enforce_transparent_dwm_attributes(hwnd: int) -> None:
+    """Enforce transparent glass DWM invariants and disable Mica system backdrop."""
     if not hwnd:
         return
-    try:
-        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        ex_style = (ex_style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
-    except Exception:
-        pass
-
     force_black_backdrop(hwnd)
 
     try:
@@ -316,6 +304,36 @@ def configure_floating_window(
         dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, ctypes.byref(val_hb), 4)
     except Exception:
         pass
+
+
+def reapply_transparent_dwm(hwnd: int) -> None:
+    """Re-apply transparent DWM attributes and force a clean redraw."""
+    if not hwnd:
+        return
+    enforce_transparent_dwm_attributes(hwnd)
+    try:
+        user32.RedrawWindow(hwnd, None, None, 0x0085)  # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN
+    except Exception:
+        pass
+
+
+def configure_floating_window(
+    hwnd: int,
+    is_dark: bool = True,
+    radius_px: int = 27,
+    blur_strength: float = 3.0,
+    pad_px: int = 0,
+) -> None:
+    if not hwnd:
+        return
+    try:
+        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        ex_style = (ex_style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
+    except Exception:
+        pass
+
+    enforce_transparent_dwm_attributes(hwnd)
 
     _last_radius_px[hwnd] = int(radius_px)
     _last_pad_px[hwnd] = max(0, int(pad_px))

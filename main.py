@@ -36,6 +36,7 @@ from backend.window_control import (
     get_window_rect,
     is_media_app_window_open,
     move_and_resize_window,
+    reapply_transparent_dwm,
     shutdown_backdrop,
     toggle_media_app_window,
     update_backdrop_clip as _update_backdrop_clip,
@@ -70,6 +71,33 @@ def _force_native_black(native: Any) -> None:
     except Exception:
         pass
 
+def _patch_pywebview_winforms() -> None:
+    """Prevent pywebview from re-enabling DWM Mica backdrop on UserPreferenceChanged."""
+    try:
+        import webview.platforms.winforms as _wf
+
+        form_cls = _wf.BrowserView.BrowserForm
+        if getattr(form_cls, "_luminaflux_patched", False):
+            return
+
+        orig_update_title_bar_theme = form_cls.update_title_bar_theme
+
+        def _safe_update_title_bar_theme(self: Any) -> Any:
+            pywin = getattr(self, "pywebview_window", None)
+            if getattr(pywin, "transparent", False):
+                try:
+                    _wf.DwmSetWindowAttribute(self.Handle.ToInt32(), 38, 1)
+                except Exception:
+                    pass
+                return None
+            return orig_update_title_bar_theme(self)
+
+        form_cls.update_title_bar_theme = _safe_update_title_bar_theme
+        form_cls._luminaflux_patched = True
+    except Exception:
+        pass
+
+
 class FluidCloudApp:
     def __init__(self) -> None:
         self.config = load_config()
@@ -87,6 +115,8 @@ class FluidCloudApp:
         self._last_lyrics: dict[str, Any] = {"key": "", "source": "none", "lines": []}
         self._stop_event = threading.Event()
         self._theme_thread: threading.Thread | None = None
+        self._native_patched: bool = False
+        self._user_pref_handler: Any = None
         self.tray = TrayController(
             on_command=self._handle_tray_command,
             get_autostart=get_autostart,
@@ -259,11 +289,39 @@ class FluidCloudApp:
                     pass
             self._push_js("__onTrayCommand", cmd)
 
+    def _on_user_preference_changed(self, _sender: Any, _args: Any) -> None:
+        if self._stop_event.is_set() or not self.hwnd:
+            return
+        try:
+            reapply_transparent_dwm(self.hwnd)
+            native = getattr(self.window, "native", None) if self.window is not None else None
+            if native is not None:
+                _force_native_black(native)
+        except Exception:
+            pass
+
     def attach_window(self, win: Any) -> None:
         self.window = win
         try:
             native = getattr(win, "native", None)
             if native is not None and hasattr(native, "Handle"):
+                if not self._native_patched:
+                    try:
+                        from Microsoft.Win32 import SystemEvents
+
+                        try:
+                            SystemEvents.UserPreferenceChanged -= native.on_system_theme_changed
+                        except Exception:
+                            pass
+                        try:
+                            native.update_title_bar_theme = lambda: None
+                        except Exception:
+                            pass
+                        self._user_pref_handler = self._on_user_preference_changed
+                        SystemEvents.UserPreferenceChanged += self._user_pref_handler
+                    except Exception:
+                        pass
+                    self._native_patched = True
                 _force_native_black(native)
                 self.hwnd = int(native.Handle.ToInt32())
                 configure_floating_window(
@@ -285,6 +343,14 @@ class FluidCloudApp:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        if self._user_pref_handler is not None:
+            try:
+                from Microsoft.Win32 import SystemEvents
+
+                SystemEvents.UserPreferenceChanged -= self._user_pref_handler
+            except Exception:
+                pass
+            self._user_pref_handler = None
         self.smtc.stop()
         self.tray.stop()
         shutdown_backdrop()
@@ -487,6 +553,7 @@ def main() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LuminaFlux.App")
     except Exception:
         pass
+    _patch_pywebview_winforms()
     html_path = get_resource_path("frontend", "index.html")
     app = FluidCloudApp()
     api = _BridgeProxy(app)
