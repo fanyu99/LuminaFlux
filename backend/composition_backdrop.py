@@ -384,7 +384,7 @@ class CompositionBackdrop:
             self._ready.clear()
             self._thread = threading.Thread(target=self._run_sta, name="CompositionBackdrop", daemon=True)
             self._thread.start()
-        self._ready.wait(timeout=3.0)
+        self._ready.wait(timeout=8.0)
         return self._init_ok
 
     def _post(self, cmd: str, args: tuple[Any, ...], wait: bool = False, timeout: float = 2.0) -> Any:
@@ -412,6 +412,7 @@ class CompositionBackdrop:
         offset_y: float = 0.0,
         geo_w: float | None = None,
         geo_h: float | None = None,
+        force_recreate: bool = False,
     ) -> bool:
         if not hwnd:
             return False
@@ -431,13 +432,19 @@ class CompositionBackdrop:
                         float(offset_y),
                         float(geo_w) if geo_w is not None else None,
                         float(geo_h) if geo_h is not None else None,
+                        bool(force_recreate),
                     ),
                     wait=True,
-                    timeout=2.0,
+                    timeout=5.0,
                 )
             )
         except Exception:
             return False
+
+    def detach(self, hwnd: int) -> None:
+        if not hwnd or not self._init_ok or self._disposed:
+            return
+        self._post("detach", (int(hwnd),), wait=False)
 
     def update_geometry(
         self,
@@ -611,6 +618,9 @@ class CompositionBackdrop:
             try:
                 if cmd == "attach":
                     res = self._cmd_attach(*args)
+                elif cmd == "detach":
+                    self._cmd_detach(*args)
+                    res = True
                 elif cmd == "geom":
                     self._cmd_geom(*args)
                     res = True
@@ -679,6 +689,11 @@ class CompositionBackdrop:
         _vcall(entry.geo, 11, ctypes.c_long, [_Vector2], _Vector2(gw, gh))
         _vcall(entry.geo, 7, ctypes.c_long, [_Vector2], _Vector2(r, r))
 
+    def _cmd_detach(self, hwnd: int) -> None:
+        entry = self._targets.pop(hwnd, None)
+        if entry is not None:
+            entry.release_all()
+
     def _cmd_attach(
         self,
         hwnd: int,
@@ -690,13 +705,19 @@ class CompositionBackdrop:
         offset_y: float = 0.0,
         geo_w: float | None = None,
         geo_h: float | None = None,
+        force_recreate: bool = False,
     ) -> bool:
+        prev_visible = True
         existing = self._targets.get(hwnd)
         if existing is not None:
-            self._apply_geom_to_entry(existing, width, height, radius, offset_x, offset_y, geo_w, geo_h)
-            if abs(sigma - existing.sigma) >= 0.2:
-                self._cmd_blur(hwnd, sigma)
-            return True
+            if not force_recreate:
+                self._apply_geom_to_entry(existing, width, height, radius, offset_x, offset_y, geo_w, geo_h)
+                if abs(sigma - existing.sigma) >= 0.2:
+                    self._cmd_blur(hwnd, sigma)
+                return True
+            prev_visible = existing.visible
+            existing.release_all()
+            self._targets.pop(hwnd, None)
 
         entry = _TargetEntry(hwnd)
         try:
@@ -753,9 +774,11 @@ class CompositionBackdrop:
             if hr != 0:
                 raise OSError(f"put_Clip failed: 0x{hr & 0xFFFFFFFF:08x}")
 
-            hr = _vcall(entry.ct, 7, ctypes.c_long, [ctypes.c_void_p], entry.vis)
+            root = entry.vis if prev_visible else ctypes.c_void_p(0)
+            hr = _vcall(entry.ct, 7, ctypes.c_long, [ctypes.c_void_p], root)
             if hr != 0:
                 raise OSError(f"put_Root failed: 0x{hr & 0xFFFFFFFF:08x}")
+            entry.visible = prev_visible
 
             self._targets[hwnd] = entry
             return True

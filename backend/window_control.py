@@ -5,15 +5,20 @@ import ctypes
 from ctypes import wintypes
 import os
 import subprocess
-from typing import Any
+import sys
+import threading
+from typing import Any, Callable
 
 from backend.composition_backdrop import CompositionBackdrop, blur_strength_to_sigma
 from backend.smtc_service import friendly_app_name
+
+_IS_WIN11 = sys.platform == "win32" and sys.getwindowsversion().build >= 22000
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 dwmapi = ctypes.windll.dwmapi
 gdi32 = ctypes.windll.gdi32
+comctl32 = ctypes.windll.comctl32
 
 # 64-bit safe ctypes signatures for Win32/GDI/DWM handles
 gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
@@ -33,11 +38,47 @@ user32.FillRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), ctyp
 user32.FillRect.restype = ctypes.c_int
 user32.SetWindowCompositionAttribute.argtypes = [wintypes.HWND, ctypes.c_void_p]
 user32.SetWindowCompositionAttribute.restype = wintypes.BOOL
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterWindowMessageW.restype = wintypes.UINT
 
 dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
 dwmapi.DwmExtendFrameIntoClientArea.argtypes = [wintypes.HWND, ctypes.c_void_p]
 dwmapi.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
+
+SUBCLASSPROC = ctypes.WINFUNCTYPE(
+    ctypes.c_ssize_t,
+    wintypes.HWND,
+    wintypes.UINT,
+    wintypes.WPARAM,
+    wintypes.LPARAM,
+    ctypes.c_size_t,
+    ctypes.c_size_t,
+)
+comctl32.SetWindowSubclass.argtypes = [wintypes.HWND, SUBCLASSPROC, ctypes.c_size_t, ctypes.c_size_t]
+comctl32.SetWindowSubclass.restype = wintypes.BOOL
+comctl32.DefSubclassProc.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+comctl32.DefSubclassProc.restype = ctypes.c_ssize_t
+comctl32.RemoveWindowSubclass.argtypes = [wintypes.HWND, SUBCLASSPROC, ctypes.c_size_t]
+comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
+
+WM_ERASEBKGND = 0x0014
+WM_SYSCOLORCHANGE = 0x0015
+WM_SHOWWINDOW = 0x0018
+WM_SETTINGCHANGE = 0x001A
+WM_STYLECHANGED = 0x007D
+WM_DISPLAYCHANGE = 0x007E
+WM_NCDESTROY = 0x0082
+WM_DPICHANGED = 0x02E0
+WM_THEMECHANGED = 0x031A
+WM_DWMCOMPOSITIONCHANGED = 0x031E
+WM_DWMNCRENDERINGCHANGED = 0x031F
+WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320
+WM_TASKBAR_CREATED = int(user32.RegisterWindowMessageW("TaskbarCreated") or 0)
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
@@ -68,6 +109,22 @@ _composition_backdrop = CompositionBackdrop()
 _composition_active: dict[int, bool] = {}
 _last_radius_px: dict[int, int] = {}
 _last_pad_px: dict[int, int] = {}
+_last_blur_strength: dict[int, float] = {}
+_last_visible: dict[int, bool] = {}
+_protected_hwnds: set[int] = set()
+_subclassed_hwnds: set[int] = set()
+_enforcing_hwnds: set[int] = set()
+_recompose_callbacks: dict[int, Callable[[int, bool], None]] = {}
+_TRANSPARENT_SUBCLASS_ID = 0x4C465801
+
+
+def register_protected_transparent_hwnd(hwnd: int) -> None:
+    if hwnd:
+        _protected_hwnds.add(int(hwnd))
+
+
+def is_protected_transparent_hwnd(hwnd: int) -> bool:
+    return bool(hwnd and int(hwnd) in _protected_hwnds)
 
 WM_APPCOMMAND = 0x0319
 APPCOMMAND_MEDIA_PLAY_PAUSE = 14
@@ -144,7 +201,7 @@ def _get_dpi_for_window(hwnd: int) -> int:
     return 96
 
 
-def apply_rounded_region(hwnd: int, radius_px: int = 26) -> None:
+def apply_rounded_region(hwnd: int, radius_px: int = 26, pad_px: int = 0) -> None:
     """Physically clip window to rounded corners (eliminates any white corners/box)."""
     if not hwnd:
         return
@@ -155,9 +212,12 @@ def apply_rounded_region(hwnd: int, radius_px: int = 26) -> None:
         w = max(1, int(rect.right - rect.left))
         h = max(1, int(rect.bottom - rect.top))
         dpi = _get_dpi_for_window(hwnd)
+        pad = int(round(max(0, pad_px) * dpi / 96.0))
+        geo_w = max(1, w - 2 * pad)
+        geo_h = max(1, h - 2 * pad)
         r = max(2, int(round(radius_px * dpi / 96.0)))
-        r = min(r, w // 2, h // 2)
-        hrgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2)
+        r = min(r, geo_w // 2, geo_h // 2)
+        hrgn = gdi32.CreateRoundRectRgn(pad, pad, w - pad + 1, h - pad + 1, r * 2, r * 2)
         if hrgn:
             user32.SetWindowRgn(hwnd, hrgn, True)
     except Exception:
@@ -173,6 +233,45 @@ def _disable_system_backdrop(hwnd: int) -> None:
         pass
 
 
+def _attach_composition_for_hwnd(hwnd: int, blur_strength: float, force_recreate: bool = False) -> bool:
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        return False
+    w = max(1.0, float(rect.right - rect.left))
+    h = max(1.0, float(rect.bottom - rect.top))
+    dpi = _get_dpi_for_window(hwnd)
+    scale = dpi / 96.0
+    eff_pad = _last_pad_px.get(hwnd, 0)
+    eff_radius = _last_radius_px.get(hwnd, 27)
+    pad_scaled = eff_pad * scale
+    geo_w = max(4.0, w - 2.0 * pad_scaled)
+    geo_h = max(4.0, h - 2.0 * pad_scaled)
+    r_scaled = min(float(eff_radius) * scale, geo_w * 0.5, geo_h * 0.5)
+
+    ok = _composition_backdrop.attach(
+        hwnd,
+        width=w,
+        height=h,
+        radius=r_scaled,
+        blur_sigma=blur_strength_to_sigma(blur_strength),
+        offset_x=pad_scaled,
+        offset_y=pad_scaled,
+        geo_w=geo_w,
+        geo_h=geo_h,
+        force_recreate=force_recreate,
+    )
+    if ok:
+        _composition_active[hwnd] = True
+        _disable_legacy_accent(hwnd)
+        try:
+            user32.SetWindowRgn(hwnd, None, True)
+        except Exception:
+            pass
+    else:
+        _composition_active[hwnd] = False
+    return ok
+
+
 def enable_acrylic_backdrop(
     hwnd: int,
     is_dark: bool = True,
@@ -183,11 +282,20 @@ def enable_acrylic_backdrop(
     """Update translucent frosted-glass blur behind the rounded WebView2 window."""
     if not hwnd:
         return
+    _disable_system_backdrop(hwnd)
+    _last_blur_strength[hwnd] = float(blur_strength)
+    _last_visible[hwnd] = bool(visible)
+    if not _composition_active.get(hwnd) and _IS_WIN11:
+        _disable_legacy_accent(hwnd)
+        _attach_composition_for_hwnd(hwnd, blur_strength)
     if _composition_active.get(hwnd):
-        _disable_system_backdrop(hwnd)
         _composition_backdrop.set_visible(hwnd, bool(visible))
         if visible:
             _composition_backdrop.update_blur(hwnd, blur_strength_to_sigma(blur_strength))
+        return
+    if _IS_WIN11:
+        # Never activate unclipped rectangular ACCENT_ENABLE_BLURBEHIND on Windows 11.
+        _disable_legacy_accent(hwnd)
         return
     if not visible:
         _disable_legacy_accent(hwnd)
@@ -277,33 +385,137 @@ def enforce_transparent_dwm_attributes(hwnd: int) -> None:
     """Enforce transparent glass DWM invariants and disable Mica system backdrop."""
     if not hwnd:
         return
-    force_black_backdrop(hwnd)
-
+    h = int(hwnd)
+    if h in _enforcing_hwnds:
+        return
+    _enforcing_hwnds.add(h)
     try:
-        margins = _MARGINS(-1, -1, -1, -1)
-        dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-    except Exception:
-        pass
+        register_protected_transparent_hwnd(h)
+        force_black_backdrop(h)
 
+        try:
+            margins = _MARGINS(-1, -1, -1, -1)
+            dwmapi.DwmExtendFrameIntoClientArea(h, ctypes.byref(margins))
+        except Exception:
+            pass
+
+        try:
+            val_round = ctypes.c_int(DWMWCP_DONOTROUND)
+            dwmapi.DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(val_round), 4)
+        except Exception:
+            pass
+
+        try:
+            val_border = ctypes.c_uint32(DWMWA_COLOR_NONE)
+            dwmapi.DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, ctypes.byref(val_border), 4)
+        except Exception:
+            pass
+
+        _disable_system_backdrop(h)
+
+        try:
+            val_hb = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, ctypes.byref(val_hb), 4)
+        except Exception:
+            pass
+
+        if _IS_WIN11 or _composition_active.get(h):
+            _disable_legacy_accent(h)
+    finally:
+        _enforcing_hwnds.discard(h)
+
+
+@SUBCLASSPROC
+def _transparent_subclass_proc(
+    hwnd: int,
+    msg: int,
+    wparam: int,
+    lparam: int,
+    _uid: int,
+    _ref: int,
+) -> int:
+    h = int(hwnd) if hwnd else 0
+    if msg == WM_ERASEBKGND and wparam:
+        try:
+            rect = wintypes.RECT()
+            if user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                black = gdi32.GetStockObject(4)  # BLACK_BRUSH
+                user32.FillRect(ctypes.c_void_p(wparam), ctypes.byref(rect), black)
+                return 1
+        except Exception:
+            pass
+
+    if msg == WM_NCDESTROY:
+        _subclassed_hwnds.discard(h)
+        _protected_hwnds.discard(h)
+        _recompose_callbacks.pop(h, None)
+        _composition_active.pop(h, None)
+        _last_radius_px.pop(h, None)
+        _last_pad_px.pop(h, None)
+        _last_blur_strength.pop(h, None)
+        _last_visible.pop(h, None)
+        try:
+            _composition_backdrop.detach(h)
+        except Exception:
+            pass
+        try:
+            comctl32.RemoveWindowSubclass(hwnd, _transparent_subclass_proc, _TRANSPARENT_SUBCLASS_ID)
+        except Exception:
+            pass
+        return comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
+
+    res = comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
+
+    is_recompose = (msg == WM_DWMCOMPOSITIONCHANGED) or (WM_TASKBAR_CREATED != 0 and msg == WM_TASKBAR_CREATED)
+    is_geom = msg in (WM_DISPLAYCHANGE, WM_DPICHANGED)
+    is_show = msg == WM_SHOWWINDOW and wparam != 0
+    is_dwm_event = is_recompose or is_geom or is_show or msg in (
+        WM_SETTINGCHANGE,
+        WM_THEMECHANGED,
+        WM_SYSCOLORCHANGE,
+        WM_DWMNCRENDERINGCHANGED,
+        WM_DWMCOLORIZATIONCOLORCHANGED,
+        WM_STYLECHANGED,
+    )
+    if is_dwm_event and h:
+        try:
+            enforce_transparent_dwm_attributes(h)
+        except Exception:
+            pass
+        if is_recompose or is_geom or is_show:
+            cb = _recompose_callbacks.get(h)
+            if cb is not None:
+                try:
+                    threading.Thread(target=cb, args=(h, is_recompose), daemon=True).start()
+                except Exception:
+                    pass
+    return res
+
+
+def install_transparent_window_hook(
+    hwnd: int,
+    on_recompose: Callable[[int, bool], None] | None = None,
+) -> bool:
+    """Install a native Win32 subclass hook on the owning UI thread to guard DWM invariants."""
+    if not hwnd:
+        return False
+    h = int(hwnd)
+    register_protected_transparent_hwnd(h)
+    if on_recompose is not None:
+        _recompose_callbacks[h] = on_recompose
+    if h in _subclassed_hwnds:
+        return True
     try:
-        val_round = ctypes.c_int(DWMWCP_DONOTROUND)
-        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(val_round), 4)
+        owner_tid = int(user32.GetWindowThreadProcessId(h, None))
+        cur_tid = int(kernel32.GetCurrentThreadId())
+        if owner_tid != cur_tid:
+            return False
+        ok = bool(comctl32.SetWindowSubclass(h, _transparent_subclass_proc, _TRANSPARENT_SUBCLASS_ID, 0))
+        if ok:
+            _subclassed_hwnds.add(h)
+        return ok
     except Exception:
-        pass
-
-    try:
-        val_border = ctypes.c_uint32(DWMWA_COLOR_NONE)
-        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ctypes.byref(val_border), 4)
-    except Exception:
-        pass
-
-    _disable_system_backdrop(hwnd)
-
-    try:
-        val_hb = ctypes.c_int(1)
-        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, ctypes.byref(val_hb), 4)
-    except Exception:
-        pass
+        return False
 
 
 def reapply_transparent_dwm(hwnd: int) -> None:
@@ -315,6 +527,48 @@ def reapply_transparent_dwm(hwnd: int) -> None:
         user32.RedrawWindow(hwnd, None, None, 0x0085)  # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN
     except Exception:
         pass
+
+
+def verify_and_heal_window_dwm(
+    hwnd: int,
+    blur_strength: float | None = None,
+    visible: bool | None = None,
+    force_recreate_composition: bool = False,
+) -> bool:
+    """Verify DWM backdrop/corner invariants and heal Composition backdrop if drifted."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+    h = int(hwnd)
+    need_reapply = bool(force_recreate_composition)
+    try:
+        sb = ctypes.c_uint32(0)
+        hr_sb = dwmapi.DwmGetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(sb), 4)
+        if hr_sb == 0 and sb.value != DWMSBT_NONE:
+            need_reapply = True
+    except Exception:
+        pass
+    try:
+        cp = ctypes.c_uint32(0)
+        hr_cp = dwmapi.DwmGetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(cp), 4)
+        if hr_cp == 0 and cp.value != DWMWCP_DONOTROUND:
+            need_reapply = True
+    except Exception:
+        pass
+
+    if need_reapply:
+        reapply_transparent_dwm(h)
+
+    eff_blur = _last_blur_strength.get(h, 3.0) if blur_strength is None else float(blur_strength)
+    eff_vis = _last_visible.get(h, True) if visible is None else bool(visible)
+    _last_blur_strength[h] = eff_blur
+    _last_visible[h] = eff_vis
+
+    if _IS_WIN11 and (force_recreate_composition or not _composition_active.get(h)):
+        if _attach_composition_for_hwnd(h, eff_blur, force_recreate=force_recreate_composition):
+            _composition_backdrop.set_visible(h, eff_vis)
+            if eff_vis:
+                _composition_backdrop.update_blur(h, blur_strength_to_sigma(eff_blur))
+    return True
 
 
 def configure_floating_window(
@@ -337,39 +591,17 @@ def configure_floating_window(
 
     _last_radius_px[hwnd] = int(radius_px)
     _last_pad_px[hwnd] = max(0, int(pad_px))
-    rect = wintypes.RECT()
-    user32.GetClientRect(hwnd, ctypes.byref(rect))
-    w = max(1.0, float(rect.right - rect.left))
-    h = max(1.0, float(rect.bottom - rect.top))
-    dpi = _get_dpi_for_window(hwnd)
-    scale = dpi / 96.0
-    pad_scaled = _last_pad_px[hwnd] * scale
-    geo_w = max(4.0, w - 2.0 * pad_scaled)
-    geo_h = max(4.0, h - 2.0 * pad_scaled)
-    r_scaled = min(float(radius_px) * scale, geo_w * 0.5, geo_h * 0.5)
+    _last_blur_strength[hwnd] = float(blur_strength)
+    _last_visible.setdefault(hwnd, True)
 
-    ok = _composition_backdrop.attach(
-        hwnd,
-        width=w,
-        height=h,
-        radius=r_scaled,
-        blur_sigma=blur_strength_to_sigma(blur_strength),
-        offset_x=pad_scaled,
-        offset_y=pad_scaled,
-        geo_w=geo_w,
-        geo_h=geo_h,
-    )
-    if ok:
-        _composition_active[hwnd] = True
-        _disable_legacy_accent(hwnd)
-        try:
-            user32.SetWindowRgn(hwnd, None, True)
-        except Exception:
-            pass
-    else:
-        _composition_active[hwnd] = False
-        enable_acrylic_backdrop(hwnd, is_dark=is_dark, blur_strength=blur_strength)
-        apply_rounded_region(hwnd, radius_px=radius_px)
+    ok = _attach_composition_for_hwnd(hwnd, blur_strength)
+    if not ok:
+        if _IS_WIN11:
+            _composition_active[hwnd] = False
+            _disable_legacy_accent(hwnd)
+        else:
+            enable_acrylic_backdrop(hwnd, is_dark=is_dark, blur_strength=blur_strength)
+            apply_rounded_region(hwnd, radius_px=radius_px, pad_px=pad_px)
 
 
 def move_and_resize_window(
@@ -420,8 +652,8 @@ def move_and_resize_window(
                     geo_w=geo_w,
                     geo_h=geo_h,
                 )
-        elif radius_px is not None:
-            apply_rounded_region(hwnd, radius_px=int(radius_px))
+        elif radius_px is not None and not _IS_WIN11:
+            apply_rounded_region(hwnd, radius_px=int(radius_px), pad_px=eff_pad)
         force_black_backdrop(hwnd)
         # Force clean redraw so no stale frame lingers when resizing
         user32.RedrawWindow(hwnd, None, None, 0x0085)  # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN

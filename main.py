@@ -17,6 +17,7 @@ import webview
 
 from backend.config import (
     clear_custom_background_image,
+    get_app_data_dir,
     get_autostart,
     get_resource_path,
     load_config,
@@ -32,14 +33,19 @@ from backend.tray import TrayController
 from backend.window_control import (
     configure_floating_window,
     enable_acrylic_backdrop,
+    enforce_transparent_dwm_attributes,
     get_primary_work_area,
     get_window_rect,
+    install_transparent_window_hook,
     is_media_app_window_open,
+    is_protected_transparent_hwnd,
     move_and_resize_window,
     reapply_transparent_dwm,
+    register_protected_transparent_hwnd,
     shutdown_backdrop,
     toggle_media_app_window,
     update_backdrop_clip as _update_backdrop_clip,
+    verify_and_heal_window_dwm,
 )
 
 WINDOW_PAD = 20
@@ -72,27 +78,84 @@ def _force_native_black(native: Any) -> None:
         pass
 
 def _patch_pywebview_winforms() -> None:
-    """Prevent pywebview from re-enabling DWM Mica backdrop on UserPreferenceChanged."""
+    """Prevent pywebview from re-enabling DWM Mica backdrop on init or UserPreferenceChanged."""
     try:
+        os.environ.setdefault("PYWEBVIEW_GUI", "edgechromium")
         import webview.platforms.winforms as _wf
+
+        if not getattr(_wf, "_luminaflux_dwm_patched", False):
+            orig_dwm_set = _wf.DwmSetWindowAttribute
+
+            def _safe_dwm_set(hwnd: Any, attr: int, value: int, size: int = 4) -> Any:
+                try:
+                    h = int(hwnd)
+                    if is_protected_transparent_hwnd(h):
+                        if attr == 38:
+                            value = 1  # DWMSBT_NONE
+                        elif attr == 33:
+                            value = 1  # DWMWCP_DONOTROUND
+                        elif attr == 34:
+                            value = 0xFFFFFFFE  # DWMWA_COLOR_NONE
+                        elif attr == 2 and value == 2:
+                            return 0
+                except Exception:
+                    pass
+                return orig_dwm_set(hwnd, attr, value, size)
+
+            _wf.DwmSetWindowAttribute = _safe_dwm_set
+            _wf._luminaflux_dwm_patched = True
 
         form_cls = _wf.BrowserView.BrowserForm
         if getattr(form_cls, "_luminaflux_patched", False):
             return
 
+        orig_init = form_cls.__init__
         orig_update_title_bar_theme = form_cls.update_title_bar_theme
+        orig_on_system_theme_changed = form_cls.on_system_theme_changed
+
+        def _safe_init(self: Any, window: Any, cache_dir: Any) -> Any:
+            res = orig_init(self, window, cache_dir)
+            if getattr(window, "transparent", False):
+                def _init_transparent_handle(*_args: Any) -> None:
+                    try:
+                        h = int(self.Handle.ToInt32())
+                        register_protected_transparent_hwnd(h)
+                        self.BackColor = _wf.Color.Black
+                        install_transparent_window_hook(h)
+                        enforce_transparent_dwm_attributes(h)
+                    except Exception:
+                        pass
+
+                _init_transparent_handle()
+                try:
+                    self.HandleCreated += _init_transparent_handle
+                except Exception:
+                    pass
+            return res
 
         def _safe_update_title_bar_theme(self: Any) -> Any:
             pywin = getattr(self, "pywebview_window", None)
             if getattr(pywin, "transparent", False):
                 try:
-                    _wf.DwmSetWindowAttribute(self.Handle.ToInt32(), 38, 1)
+                    enforce_transparent_dwm_attributes(int(self.Handle.ToInt32()))
                 except Exception:
                     pass
                 return None
             return orig_update_title_bar_theme(self)
 
+        def _safe_on_system_theme_changed(self: Any, sender: Any, e: Any) -> Any:
+            pywin = getattr(self, "pywebview_window", None)
+            if getattr(pywin, "transparent", False):
+                try:
+                    enforce_transparent_dwm_attributes(int(self.Handle.ToInt32()))
+                except Exception:
+                    pass
+                return None
+            return orig_on_system_theme_changed(self, sender, e)
+
+        form_cls.__init__ = _safe_init
         form_cls.update_title_bar_theme = _safe_update_title_bar_theme
+        form_cls.on_system_theme_changed = _safe_on_system_theme_changed
         form_cls._luminaflux_patched = True
     except Exception:
         pass
@@ -117,6 +180,9 @@ class FluidCloudApp:
         self._theme_thread: threading.Thread | None = None
         self._native_patched: bool = False
         self._user_pref_handler: Any = None
+        self._attach_lock = threading.RLock()
+        self._recompose_lock = threading.Lock()
+        self._boot_settle_started: bool = False
         self.tray = TrayController(
             on_command=self._handle_tray_command,
             get_autostart=get_autostart,
@@ -226,6 +292,13 @@ class FluidCloudApp:
                     self._push_js("__onSystemTheme", latest)
                     self.tray.update_theme(latest)
                     self.update_backdrop()
+                if self.hwnd:
+                    verify_and_heal_window_dwm(
+                        self.hwnd,
+                        blur_strength=float(self.config.get("blur", 3.0)),
+                        visible=self._backdrop_visible,
+                        force_recreate_composition=False,
+                    )
             except Exception:
                 pass
 
@@ -289,51 +362,102 @@ class FluidCloudApp:
                     pass
             self._push_js("__onTrayCommand", cmd)
 
-    def _on_user_preference_changed(self, _sender: Any, _args: Any) -> None:
-        if self._stop_event.is_set() or not self.hwnd:
+    def _on_shell_recompose(self, hwnd: int, force_recreate: bool) -> None:
+        if self._stop_event.is_set() or not hwnd:
+            return
+        if not self._recompose_lock.acquire(blocking=False):
             return
         try:
-            reapply_transparent_dwm(self.hwnd)
+            verify_and_heal_window_dwm(
+                hwnd,
+                blur_strength=float(self.config.get("blur", 3.0)),
+                visible=self._backdrop_visible,
+                force_recreate_composition=bool(force_recreate),
+            )
             native = getattr(self.window, "native", None) if self.window is not None else None
             if native is not None:
                 _force_native_black(native)
         except Exception:
             pass
+        finally:
+            self._recompose_lock.release()
+
+    def _boot_settle_loop(self) -> None:
+        for delay in (0.5, 1.5, 3.5, 8.0):
+            if self._stop_event.wait(delay):
+                return
+            if self.hwnd:
+                self._on_shell_recompose(self.hwnd, False)
+
+    def _on_user_preference_changed(self, _sender: Any, _args: Any) -> None:
+        if self._stop_event.is_set() or not self.hwnd:
+            return
+        self._on_shell_recompose(self.hwnd, False)
 
     def attach_window(self, win: Any) -> None:
-        self.window = win
-        try:
-            native = getattr(win, "native", None)
-            if native is not None and hasattr(native, "Handle"):
-                if not self._native_patched:
-                    try:
-                        from Microsoft.Win32 import SystemEvents
+        with self._attach_lock:
+            self.window = win
+            try:
+                native = getattr(win, "native", None)
+                if native is not None and hasattr(native, "Handle"):
+                    if not self._native_patched:
+                        try:
+                            from Microsoft.Win32 import SystemEvents
 
-                        try:
-                            SystemEvents.UserPreferenceChanged -= native.on_system_theme_changed
+                            try:
+                                SystemEvents.UserPreferenceChanged -= native.on_system_theme_changed
+                            except Exception:
+                                pass
+                            self._user_pref_handler = self._on_user_preference_changed
+                            SystemEvents.UserPreferenceChanged += self._user_pref_handler
                         except Exception:
                             pass
+                        self._native_patched = True
+
+                    hwnd_box = [0]
+
+                    def _prepare_on_ui() -> None:
                         try:
-                            native.update_title_bar_theme = lambda: None
+                            from System.Drawing import Color, Icon
+
+                            h = int(native.Handle.ToInt32())
+                            hwnd_box[0] = h
+                            native.BackColor = Color.Black
+                            ico_path = get_resource_path("assets", "luminaflux.ico")
+                            if os.path.isfile(ico_path):
+                                try:
+                                    native.Icon = Icon(ico_path)
+                                except Exception:
+                                    pass
+                            register_protected_transparent_hwnd(h)
+                            install_transparent_window_hook(h, on_recompose=self._on_shell_recompose)
+                            enforce_transparent_dwm_attributes(h)
+                            native.Invalidate(True)
                         except Exception:
                             pass
-                        self._user_pref_handler = self._on_user_preference_changed
-                        SystemEvents.UserPreferenceChanged += self._user_pref_handler
-                    except Exception:
-                        pass
-                    self._native_patched = True
-                _force_native_black(native)
-                self.hwnd = int(native.Handle.ToInt32())
-                configure_floating_window(
-                    self.hwnd,
-                    is_dark=bool(self.theme.get("isDark", True)),
-                    radius_px=27,
-                    blur_strength=float(self.config.get("blur", 3.0)),
-                    pad_px=WINDOW_PAD,
-                )
-                self.update_backdrop()
-        except Exception:
-            pass
+
+                    if getattr(native, "InvokeRequired", False):
+                        from System import Action
+
+                        native.Invoke(Action(_prepare_on_ui))
+                    else:
+                        _prepare_on_ui()
+
+                    if hwnd_box[0]:
+                        self.hwnd = hwnd_box[0]
+                        configure_floating_window(
+                            self.hwnd,
+                            is_dark=bool(self.theme.get("isDark", True)),
+                            radius_px=27,
+                            blur_strength=float(self.config.get("blur", 3.0)),
+                            pad_px=WINDOW_PAD,
+                        )
+                        self.update_backdrop()
+                        if not self._boot_settle_started:
+                            self._boot_settle_started = True
+                            threading.Thread(target=self._boot_settle_loop, name="BootSettle", daemon=True).start()
+            except Exception:
+                pass
 
     def start_services(self) -> None:
         self.smtc.start(timeout=3.5)
@@ -577,6 +701,9 @@ def main() -> None:
         background_color="#000000",
     )
 
+    def _on_before_show() -> None:
+        app.attach_window(win)
+
     def _on_shown() -> None:
         app.attach_window(win)
 
@@ -586,13 +713,24 @@ def main() -> None:
     def _on_closed() -> None:
         app.shutdown()
 
+    win.events.before_show += _on_before_show
     win.events.shown += _on_shown
     win.events.loaded += _on_loaded
     win.events.closed += _on_closed
 
+    ico_path = get_resource_path("assets", "luminaflux.ico")
+    webview_storage = os.path.join(get_app_data_dir(), "webview2")
+    os.makedirs(webview_storage, exist_ok=True)
+
     app.start_services()
     try:
-        webview.start(gui="edgechromium", debug=False)
+        webview.start(
+            gui="edgechromium",
+            debug=False,
+            private_mode=False,
+            storage_path=webview_storage,
+            icon=ico_path if os.path.isfile(ico_path) else None,
+        )
     finally:
         app.shutdown()
 
