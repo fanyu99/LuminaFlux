@@ -178,6 +178,11 @@
     extractedCoverKey: "",
     comboOpen: false,
     bootstrapStarted: false,
+    windowVisible: true,
+    progressTimer: null,
+    renderedPlaying: null,
+    lyricNodes: [],
+    highlightedLyricIdx: -1,
     media: {
       connected: false,
       appId: "",
@@ -267,6 +272,20 @@
     els.toast.classList.remove("hidden");
     clearTimeout(showToast._t);
     showToast._t = setTimeout(() => els.toast.classList.add("hidden"), 2000);
+  }
+
+  function setTextIfChanged(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+
+  function syncProgressTimer() {
+    const needed = state.windowVisible && !document.hidden && state.media.connected && state.media.isPlaying;
+    if (needed && state.progressTimer === null) {
+      state.progressTimer = setInterval(updateLiveProgressAndLyrics, 50);
+    } else if (!needed && state.progressTimer !== null) {
+      clearInterval(state.progressTimer);
+      state.progressTimer = null;
+    }
   }
 
   // =========================================================================
@@ -931,6 +950,8 @@
 
     syncWindowSizeAnchoredCenter();
     syncBackgroundLayers();
+    state.activeLyricIdx = -1;
+    updateLiveProgressAndLyrics();
     if (nextMode === "expanded" && state.config.showLyricsPanel) {
       requestAnimationFrame(() => scrollActiveLyricToCenter(true));
       requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
@@ -1000,6 +1021,9 @@
   }
 
   function updatePlayUI(isPlaying) {
+    syncProgressTimer();
+    if (state.renderedPlaying === isPlaying) return;
+    state.renderedPlaying = isPlaying;
     const svg = isPlaying ? PAUSE_SVG : PLAY_SVG;
     els.mainPlayIcon.innerHTML = svg;
     els.pillPlayIcon.innerHTML = svg;
@@ -1009,6 +1033,12 @@
     if (els.bubbleWave) els.bubbleWave.classList.toggle("playing", isPlaying);
     els.cardCover.style.transform = isPlaying ? "scale(1)" : "scale(0.94)";
     liquid.setParams({ isPlaying });
+  }
+
+  function lyricTrackKey({ title, artist, album }) {
+    const parts = [(title || "").trim(), (artist || "").trim()];
+    if (album && album.trim()) parts.push(album.trim());
+    return parts.join("|");
   }
 
   function applyMediaState(snap) {
@@ -1029,7 +1059,7 @@
       state.pendingPlayUntil = 0;
     }
 
-    const prevKey = `${state.media.title}|${state.media.artist}`;
+    const prevKey = lyricTrackKey(state.media);
     const canKeepCover = Boolean(
       snap.coverUnchanged &&
       (snap.coverHash === undefined || snap.coverHash === state.media.coverHash)
@@ -1043,7 +1073,7 @@
       coverHash: nextCoverHash,
       isPlaying: effectivePlaying,
     };
-    const nextKey = `${state.media.title}|${state.media.artist}`;
+    const nextKey = lyricTrackKey(state.media);
     if (prevKey !== nextKey) {
       state.activeLyricIdx = -1;
       if (state.lyrics.key !== nextKey) {
@@ -1053,13 +1083,13 @@
     }
 
     const connected = Boolean(state.media.connected && state.media.title);
-    els.pillTitle.textContent = connected ? state.media.title : "未检测到媒体播放";
-    els.cardTitle.textContent = connected ? state.media.title : "未检测到媒体播放";
+    setTextIfChanged(els.pillTitle, connected ? state.media.title : "未检测到媒体播放");
+    setTextIfChanged(els.cardTitle, connected ? state.media.title : "未检测到媒体播放");
     const metaText = connected
       ? [state.media.artist, state.media.album].filter(Boolean).join(" · ") || state.media.appName
       : "打开 QQ音乐 / 浏览器播放即可连接";
-    els.cardArtist.textContent = metaText;
-    els.sourceName.textContent = state.media.appName || "未检测到媒体源";
+    setTextIfChanged(els.cardArtist, metaText);
+    setTextIfChanged(els.sourceName, state.media.appName || "未检测到媒体源");
 
     setCover(els.pillCover, els.pillCoverFallback, state.media.cover);
     setCover(els.cardCover, els.cardCoverFallback, state.media.cover);
@@ -1090,7 +1120,7 @@
 
   function applyLyricsUpdate(payload) {
     if (!payload) return;
-    const curKey = `${state.media.title}|${state.media.artist}`;
+    const curKey = lyricTrackKey(state.media);
     if (payload.key && curKey && payload.key !== curKey) return;
     state.lyrics = {
       key: payload.key || curKey,
@@ -1120,6 +1150,8 @@
 
   function renderLyricsPanel() {
     const lines = state.lyrics.lines || [];
+    state.lyricNodes = [];
+    state.highlightedLyricIdx = -1;
     els.lyricsContent.innerHTML = "";
     if (!lines.length) {
       const el = document.createElement("div");
@@ -1136,6 +1168,7 @@
       div.dataset.idx = String(idx);
       div.textContent = line.text;
       els.lyricsContent.appendChild(div);
+      state.lyricNodes.push(div);
     });
   }
 
@@ -1151,18 +1184,27 @@
   }
 
   function updateLiveProgressAndLyrics() {
+    if (!state.windowVisible || document.hidden) return;
     const dur = Math.max(0, state.media.duration || 0);
     const pos = getLivePosition();
     const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
 
-    if (!state.isSeeking) {
-      els.progressFill.style.width = `${pct.toFixed(2)}%`;
-      els.progressSeek.value = pct;
+    if (state.mode === "expanded") {
+      if (!state.isSeeking) {
+        const width = pct.toFixed(2) + "%";
+        if (els.progressFill.style.width !== width) els.progressFill.style.width = width;
+        if (Number(els.progressSeek.value) !== pct) els.progressSeek.value = pct;
+      }
+      setTextIfChanged(els.timeCurrent, formatTime(pos));
+      setTextIfChanged(els.timeDuration, formatTime(dur));
+    } else if (state.mode === "bubble") {
+      const offset = (BUBBLE_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+      if (els.bubbleProgressRing.style.strokeDashoffset !== offset) {
+        els.bubbleProgressRing.style.strokeDashoffset = offset;
+      }
     }
-    els.timeCurrent.textContent = formatTime(pos);
-    els.timeDuration.textContent = formatTime(dur);
-    els.bubbleProgressRing.style.strokeDashoffset = `${(BUBBLE_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2)}`;
 
+    if (state.mode === "bubble") return;
     // Synced lyrics ONLY in pill (single line) & card (inline + rolling panel); NEVER in bubble!
     const lines = state.lyrics.lines || [];
     if (lines.length > 0 && state.media.connected) {
@@ -1181,20 +1223,26 @@
       if (idx !== state.activeLyricIdx) {
         state.activeLyricIdx = idx;
         const text = lines[idx].text || "";
-        if (state.mode !== "bubble") {
-          els.pillSub.textContent = text;
-          els.cardInlineLyric.textContent = text;
+        if (state.mode === "pill") {
+          setTextIfChanged(els.pillSub, text);
+        } else {
+          setTextIfChanged(els.cardInlineLyric, text);
+          if (state.config.showLyricsPanel) {
+            const previous = state.lyricNodes[state.highlightedLyricIdx];
+            if (previous) previous.classList.remove("active");
+            const current = state.lyricNodes[idx];
+            if (current) current.classList.add("active");
+            state.highlightedLyricIdx = idx;
+            scrollActiveLyricToCenter(false);
+          }
         }
-        const nodes = els.lyricsContent.querySelectorAll(".lyric-line");
-        nodes.forEach((n, i) => n.classList.toggle("active", i === idx));
-        scrollActiveLyricToCenter(false);
       }
     } else if (state.mode !== "bubble") {
       const fallback = state.media.connected
         ? (state.media.artist || state.media.appName)
         : "打开 QQ音乐 / 浏览器播放即可连接";
-      els.pillSub.textContent = fallback;
-      els.cardInlineLyric.textContent = "";
+      if (state.mode === "pill") setTextIfChanged(els.pillSub, fallback);
+      else setTextIfChanged(els.cardInlineLyric, "");
     }
   }
 
@@ -1863,6 +1911,30 @@
   });
 
   // Backend push hooks
+  window.__onWindowVisibility = (event) => {
+    state.windowVisible = Boolean(event.visible);
+    if (event.payload) {
+      const payload = event.payload;
+      if (payload.theme) applyTheme(payload.theme);
+      if (payload.media) applyMediaState(payload.media);
+      if (payload.lyrics) applyLyricsUpdate(payload.lyrics);
+    }
+    syncVisibility();
+  };
+
+  function syncVisibility() {
+    const visible = state.windowVisible && !document.hidden;
+    document.documentElement.classList.toggle("app-hidden", !visible);
+    liquid.setVisible(visible);
+    syncProgressTimer();
+    if (visible) {
+      state.activeLyricIdx = -1;
+      updateLiveProgressAndLyrics();
+    }
+  }
+
+  document.addEventListener("visibilitychange", syncVisibility);
+
   window.__onMediaState = (snap) => applyMediaState(snap);
   window.__onLyricsUpdate = (payload) => applyLyricsUpdate(payload);
   window.__onSystemTheme = (theme) => applyTheme(theme);
@@ -1932,6 +2004,7 @@
     if (a && a.get_initial_payload) {
       try {
         const p = await a.get_initial_payload();
+        if (typeof p.visible === "boolean") state.windowVisible = p.visible;
         if (p.workArea) state.workArea = p.workArea;
         if (p.rect) state.winRect = p.rect;
         if (typeof p.customBgDataUrl === "string") state.customBgDataUrl = p.customBgDataUrl;
@@ -1946,11 +2019,11 @@
       applyConfigToUI();
     }
     setMode("pill", false);
-    setInterval(updateLiveProgressAndLyrics, 50);
+    syncVisibility();
     // Safety sync in case any SMTC push is missed
     setInterval(async () => {
       const a = api();
-      if (a && a.get_media_state && Date.now() - state.lastPushAt > 2200) {
+      if (state.windowVisible && !document.hidden && a && a.get_media_state && Date.now() - state.lastPushAt > 2200) {
         try {
           const snap = await a.get_media_state(state.media.coverHash || "");
           if (snap) applyMediaState(snap);
@@ -1961,5 +2034,5 @@
 
   window.addEventListener("pywebviewready", bootstrap);
   if (api()) bootstrap();
-  else setInterval(() => { if (!state.media.connected) updateLiveProgressAndLyrics(); }, 1000);
+  else updateLiveProgressAndLyrics();
 })();
