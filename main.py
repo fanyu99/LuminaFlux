@@ -227,10 +227,10 @@ class FluidCloudApp:
         album = (snapshot.get("album") or "").strip()
         if not title:
             return delivered
-        key = make_track_key(title, artist)
+        key = make_track_key(title, artist, album)
         if key != self._last_lyric_key:
             self._last_lyric_key = key
-            cached = self.lyrics_service.get_cached(title, artist)
+            cached = self.lyrics_service.get_cached(title, artist, album)
             if cached:
                 self._last_lyrics = cached
                 self._push_js("__onLyricsUpdate", cached)
@@ -527,9 +527,9 @@ class FluidCloudApp:
         title = (snap.get("title") or "").strip()
         artist = (snap.get("artist") or "").strip()
         if title:
-            key = make_track_key(title, artist)
+            key = make_track_key(title, artist, snap.get("album") or "")
             self._last_lyric_key = key
-            cached = self.lyrics_service.get_cached(title, artist)
+            cached = self.lyrics_service.get_cached(title, artist, snap.get("album") or "")
             if cached:
                 self._last_lyrics = cached
             else:

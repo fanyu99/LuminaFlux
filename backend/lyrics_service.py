@@ -15,6 +15,7 @@ import json
 import os
 import re
 import threading
+import unicodedata
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -32,8 +33,11 @@ _CLEAN_SUFFIX_RE = re.compile(
 )
 
 
-def make_track_key(title: str, artist: str = "") -> str:
-    return f"{(title or '').strip()}|{(artist or '').strip()}"
+def make_track_key(title: str, artist: str = "", album: str = "") -> str:
+    parts = [(title or "").strip(), (artist or "").strip()]
+    if (album or "").strip():
+        parts.append((album or "").strip())
+    return "|".join(parts)
 
 
 def _clean_text(s: str) -> str:
@@ -41,7 +45,47 @@ def _clean_text(s: str) -> str:
 
 
 def _normalize_match(s: str) -> str:
-    return re.sub(r"[\s\-_/·・()（）\[\]【】'\"`]", "", (s or "").lower())
+    value = unicodedata.normalize("NFKC", s or "").lower()
+    value = re.sub(r"\b(?:feat|ft)\.?\b", " ", value)
+    return re.sub(r"[^\w\u4e00-\u9fff]+", "", value, flags=re.UNICODE)
+
+
+def _artist_parts(artist: str) -> list[str]:
+    cleaned = _clean_text(artist)
+    parts = re.split(r"[/,，、&＆+;；]|\b(?:feat|ft)\.?\b", cleaned, flags=re.IGNORECASE)
+    return [_normalize_match(part) for part in parts if _normalize_match(part)]
+
+
+def _artist_matches(requested_artist: str, candidate_artist: str) -> bool:
+    requested_parts = _artist_parts(requested_artist)
+    candidate_parts = _artist_parts(candidate_artist)
+    if not requested_parts:
+        return True
+    if not candidate_parts:
+        return False
+    return requested_parts[0] in candidate_parts
+
+
+def _candidate_matches(
+    title: str,
+    artist: str,
+    album: str,
+    candidate_title: str,
+    candidate_artist: str,
+    candidate_album: str = "",
+) -> bool:
+    requested_title = _normalize_match(_clean_text(title))
+    matched_title = _normalize_match(_clean_text(candidate_title))
+    if not requested_title or requested_title != matched_title:
+        return False
+    if album and candidate_album:
+        requested_album = _normalize_match(_clean_text(album))
+        matched_album = _normalize_match(_clean_text(candidate_album))
+        if not requested_album or requested_album != matched_album:
+            return False
+    if artist:
+        return _artist_matches(artist, candidate_artist)
+    return True
 
 
 def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:
@@ -115,7 +159,7 @@ def _score_candidate(title: str, artist: str, cand_title: str, cand_artist: str)
     return score
 
 
-def _fetch_from_qq(title: str, artist: str) -> list[dict[str, Any]]:
+def _fetch_from_qq(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
     primary_artist = _clean_text(artist).split("/")[0].strip()
     cleaned = f"{_clean_text(title)} {primary_artist}".strip()
     raw = f"{title} {artist}".strip()
@@ -143,6 +187,16 @@ def _fetch_from_qq(title: str, artist: str) -> list[dict[str, Any]]:
                 reverse=True,
             )
             for song in ranked[:2]:
+                candidate_artist = "/".join(sg.get("name", "") for sg in song.get("singer", []))
+                if not _candidate_matches(
+                    title,
+                    artist,
+                    album,
+                    song.get("songname", ""),
+                    candidate_artist,
+                    song.get("albumname", ""),
+                ):
+                    continue
                 mid = song.get("songmid")
                 if not mid:
                     continue
@@ -156,7 +210,7 @@ def _fetch_from_qq(title: str, artist: str) -> list[dict[str, Any]]:
     return []
 
 
-def _fetch_from_lrclib(title: str, artist: str) -> list[dict[str, Any]]:
+def _fetch_from_lrclib(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
     try:
         params = {"track_name": _clean_text(title) or title}
         if artist:
@@ -169,6 +223,15 @@ def _fetch_from_lrclib(title: str, artist: str) -> list[dict[str, Any]]:
         if not isinstance(items, list):
             return []
         for item in items:
+            if not _candidate_matches(
+                title,
+                artist,
+                album,
+                item.get("trackName", ""),
+                item.get("artistName", ""),
+                item.get("albumName", ""),
+            ):
+                continue
             synced = item.get("syncedLyrics") or ""
             if synced:
                 lines = parse_lrc(synced)
@@ -179,7 +242,7 @@ def _fetch_from_lrclib(title: str, artist: str) -> list[dict[str, Any]]:
     return []
 
 
-def _fetch_from_netease(title: str, artist: str) -> list[dict[str, Any]]:
+def _fetch_from_netease(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
     try:
         query = f"{_clean_text(title) or title} {_clean_text(artist).split('/')[0]}".strip()
         q = urllib.parse.urlencode({"s": query, "type": 1, "limit": 5})
@@ -199,6 +262,17 @@ def _fetch_from_netease(title: str, artist: str) -> list[dict[str, Any]]:
             reverse=True,
         )
         for song in ranked[:2]:
+            candidate_artist = "/".join(ar.get("name", "") for ar in song.get("artists", []))
+            candidate_album = (song.get("album") or {}).get("name", "")
+            if not _candidate_matches(
+                title,
+                artist,
+                album,
+                song.get("name", ""),
+                candidate_artist,
+                candidate_album,
+            ):
+                continue
             sid = song.get("id")
             if not sid:
                 continue
@@ -229,8 +303,12 @@ class LyricsService:
         digest = hashlib.sha1(key.lower().encode("utf-8", errors="ignore")).hexdigest()
         return os.path.join(self._cache_dir, f"{digest}.json")
 
-    def _norm_key(self, title: str, artist: str = "") -> str:
-        return make_track_key(_clean_text(title), _clean_text(artist).split("/")[0].strip())
+    def _norm_key(self, title: str, artist: str = "", album: str = "") -> str:
+        return make_track_key(
+            _clean_text(title),
+            _clean_text(artist).split("/")[0].strip(),
+            _clean_text(album),
+        )
 
     def _remember(self, key: str, norm_key: str, payload: dict[str, Any]) -> None:
         """Insert one song while holding _lock; aliases never retain lyrics payloads."""
@@ -247,11 +325,11 @@ class LyricsService:
                 alias: owner for alias, owner in self._memory_aliases.items() if owner != evicted_key
             }
 
-    def get_cached(self, title: str, artist: str = "") -> dict[str, Any] | None:
-        key = make_track_key(title, artist)
+    def get_cached(self, title: str, artist: str = "", album: str = "") -> dict[str, Any] | None:
+        key = make_track_key(title, artist, album)
         if not title:
             return None
-        norm_key = self._norm_key(title, artist)
+        norm_key = self._norm_key(title, artist, album)
         candidates = [key] if norm_key == key else [key, norm_key]
         with self._lock:
             for ck in candidates:
@@ -267,6 +345,17 @@ class LyricsService:
                     with open(path, "r", encoding="utf-8") as f:
                         payload = json.load(f)
                     if isinstance(payload, dict) and payload.get("lines"):
+                        if album and not payload.get("album"):
+                            continue
+                        if album and payload.get("album") and not _candidate_matches(
+                            title,
+                            artist,
+                            album,
+                            payload.get("title", ""),
+                            payload.get("artist", ""),
+                            payload.get("album", ""),
+                        ):
+                            continue
                         norm_payload = {**payload, "key": key}
                         with self._lock:
                             self._remember(key, norm_key, norm_payload)
@@ -276,11 +365,11 @@ class LyricsService:
         return None
 
     def fetch_sync(self, title: str, artist: str = "", album: str = "") -> dict[str, Any]:
-        key = make_track_key(title, artist)
+        key = make_track_key(title, artist, album)
         if not title.strip():
             return {"key": key, "title": title, "artist": artist, "source": "none", "lines": []}
 
-        cached = self.get_cached(title, artist)
+        cached = self.get_cached(title, artist, album)
         if cached and cached.get("lines"):
             return cached
 
@@ -291,7 +380,7 @@ class LyricsService:
             ("netease", _fetch_from_netease),
             ("lrclib", _fetch_from_lrclib),
         )
-        future_map = {_LYRIC_EXECUTOR.submit(fn, title, artist): name for name, fn in providers}
+        future_map = {_LYRIC_EXECUTOR.submit(fn, title, artist, album): name for name, fn in providers}
         pending = set(future_map.keys())
         source = "none"
         lines: list[dict[str, Any]] = []
@@ -322,11 +411,11 @@ class LyricsService:
             "lines": lines,
         }
         with self._lock:
-            self._remember(key, self._norm_key(title, artist), payload)
+            self._remember(key, self._norm_key(title, artist, album), payload)
 
         # Only persist hits so transient network errors don't permanently poison cache
         if lines:
-            for ck in ({key, self._norm_key(title, artist)}):
+            for ck in ({key, self._norm_key(title, artist, album)}):
                 try:
                     with open(self._cache_file(ck), "w", encoding="utf-8") as f:
                         json.dump({**payload, "key": ck}, f, ensure_ascii=False)
@@ -341,12 +430,12 @@ class LyricsService:
         album: str,
         callback: Callable[[dict[str, Any]], None],
     ) -> None:
-        key = make_track_key(title, artist)
+        key = make_track_key(title, artist, album)
         if not title.strip():
             callback({"key": key, "title": title, "artist": artist, "source": "none", "lines": []})
             return
 
-        cached = self.get_cached(title, artist)
+        cached = self.get_cached(title, artist, album)
         if cached and cached.get("lines"):
             callback(cached)
             return
