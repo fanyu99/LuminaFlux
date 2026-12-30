@@ -34,9 +34,11 @@ class ProcessEntry(ctypes.Structure):
 
 
 class MemoryCounters(ctypes.Structure):
+    """PROCESS_MEMORY_COUNTERS_EX2 includes unshared resident pages separately."""
     _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD)] + [
         (name, ctypes.c_size_t) for name in ('peak_ws', 'working_set', 'peak_paged',
-        'paged', 'peak_nonpaged', 'nonpaged', 'pagefile', 'peak_pagefile', 'private')]
+        'paged', 'peak_nonpaged', 'nonpaged', 'pagefile', 'peak_pagefile', 'private',
+        'private_working_set', 'shared_commit')]
 
 
 kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -80,11 +82,15 @@ def process_sample():
             counters.cb = ctypes.sizeof(counters)
             if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
                 raise ctypes.WinError(ctypes.get_last_error())
+            if counters.private_working_set > counters.working_set:
+                raise RuntimeError('Invalid private working set counter')
             created, exited, system, user = (wintypes.FILETIME() for _ in range(4))
             if not kernel.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(system), ctypes.byref(user)):
                 raise ctypes.WinError(ctypes.get_last_error())
             cpu = sum((value.dwHighDateTime << 32) | value.dwLowDateTime for value in (system, user)) / 10_000_000
-            rows.append({'pid': pid, 'working_set': counters.working_set, 'private_commit': counters.private, 'cpu_seconds': cpu})
+            rows.append({'pid': pid, 'working_set': counters.working_set,
+                         'private_working_set': counters.private_working_set,
+                         'private_commit': counters.private, 'cpu_seconds': cpu})
         finally:
             kernel.CloseHandle(handle)
     return {'time': time.perf_counter(), 'processes': rows}
@@ -320,9 +326,12 @@ def main():
         cpu = sum(value - first_cpu[pid] for pid, value in last_cpu.items() if pid in first_cpu)
         memory = lambda key: [sum(row[key] for row in sample['processes']) / 1048576 for sample in samples]
         ws, private = memory('working_set'), memory('private_commit')
+        private_ws = memory('private_working_set')
         intervals = metrics.pop('intervals')
         row = {'name': name, 'elapsed_seconds': elapsed, 'cpu_percent': cpu / elapsed / os.cpu_count() * 100,
                'working_set_mean_mib': statistics.mean(ws), 'private_commit_mean_mib': statistics.mean(private),
+               'private_working_set_mean_mib': statistics.mean(private_ws),
+               'private_working_set_range_mib': [min(private_ws), max(private_ws)],
                'private_commit_range_mib': [min(private), max(private)], 'process_count': len(last_cpu),
                'frames_per_second': metrics['frames'] / elapsed, 'frame_p95_ms': percentile(intervals, .95),
                'frame_p99_ms': percentile(intervals, .99), 'frame_over_25ms': sum(value > 25 for value in intervals),

@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(dir=TEST_ROOT) as directory:
         gc.collect()
         current, peak = tracemalloc.get_traced_memory()
         result = {'label': args.label, 'fixture_tracks': 400, 'lines_per_track': 120,
+                  'cache_limit': getattr(service, 'MEMORY_CACHE_LIMIT', None),
                   'retained_entries': len(service._memory_cache),
                   'python_allocated_mib': current / 1048576, 'peak_allocated_mib': peak / 1048576,
                   'scope': 'Python allocations from synthetic lyric loading; excludes browser and native host memory'}

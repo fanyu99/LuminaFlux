@@ -31,6 +31,8 @@
 
 ## 歌词缓存容量与内存
 
+当前内存缓存上限为 32 首，使用最近访问优先保留的 LRU 策略。
+
     ./.venv/Scripts/python.exe -B performance_tests/measure_cache.py --source performance_tests/baseline --label baseline
     ./.venv/Scripts/python.exe -B performance_tests/measure_cache.py --label optimized
 
@@ -47,7 +49,9 @@
 
 ## 指标含义与验证范围
 
-CPU 按整机逻辑处理器数量归一化，包含测试主进程及全部存活子进程。专用提交内存表示进程申请的专用内存，工作集相加包含共享页的重复计算。CPU 采用进程累计时间差，采样期间退出的进程可能漏计，持续运行的渲染场景还应结合进程数量检查。
+CPU 按整机逻辑处理器数量归一化，包含测试主进程及全部存活子进程。物理内存优先查看 private_working_set_mean_mib，它通过 PROCESS_MEMORY_COUNTERS_EX2 的 PrivateWorkingSetSize 记录进程独占驻留页面，进程组相加可避免共享页面重复计数。working_set_mean_mib 表示各进程总工作集相加，包含共享页重复计算。private_commit_mean_mib 表示专用提交内存，其中部分页面可能已换出。
+
+和任务管理器核对时，需要对齐同一时刻、列名、进程分组范围及运行状态。原始总工作集相加不能直接当作任务管理器显示的应用物理内存。CPU 采用进程累计时间差，采样期间退出的进程可能漏计，持续运行的渲染场景还应结合进程数量检查。
 
 帧间隔来自实际液态绘制回调，可检查持续绘制节奏。它和屏幕最终呈现帧率分别记录理解。截图时单独固定液态时间并停止 CSS 动画，以便比较可见元素。截图覆盖网页内容，原生玻璃模糊、拖动手感和主观流畅度需要实际体验验收。
 

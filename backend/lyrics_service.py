@@ -215,7 +215,7 @@ def _fetch_from_netease(title: str, artist: str) -> list[dict[str, Any]]:
 
 
 class LyricsService:
-    MEMORY_CACHE_LIMIT = 128
+    MEMORY_CACHE_LIMIT = 32
 
     def __init__(self) -> None:
         self._cache_dir = os.path.join(get_app_data_dir(), "lyrics_cache")

@@ -29,13 +29,14 @@ class LyricsCacheTests(unittest.TestCase):
     def test_cache_is_bounded(self):
         for index in range(150):
             self.service.fetch_sync(f'Track {index}', 'Artist')
-        self.assertLessEqual(len(self.service._memory_cache), 128)
+        self.assertEqual(self.service.MEMORY_CACHE_LIMIT, 32)
+        self.assertEqual(len(self.service._memory_cache), 32)
 
     def test_recently_read_song_survives_eviction(self):
-        for index in range(128):
+        for index in range(32):
             self.service.fetch_sync(f'Track {index}', 'Artist')
         self.service.get_cached('Track 0', 'Artist')
-        self.service.fetch_sync('Track 128', 'Artist')
+        self.service.fetch_sync('Track 32', 'Artist')
         self.assertIn(make_track_key('Track 0', 'Artist'), self.service._memory_cache)
         self.assertNotIn(make_track_key('Track 1', 'Artist'), self.service._memory_cache)
 
@@ -46,7 +47,7 @@ class LyricsCacheTests(unittest.TestCase):
         with patch('backend.lyrics_service._fetch_from_qq', side_effect=AssertionError('Network requested')):
             restored = self.service.fetch_sync('Track 0', 'Artist')
         self.assertEqual(original, restored)
-        self.assertLessEqual(len(self.service._memory_cache), 128)
+        self.assertLessEqual(len(self.service._memory_cache), 32)
 
     def test_normalized_alias_is_removed_with_owner(self):
         self.service.fetch_sync('Example (Live)', 'Artist / Guest')
@@ -56,7 +57,7 @@ class LyricsCacheTests(unittest.TestCase):
         self.assertNotIn('Example (Live)|Artist / Guest', self.service._memory_cache)
         aliases = getattr(self.service, '_memory_aliases', {})
         self.assertNotIn('Example|Artist', aliases)
-        self.assertLessEqual(len(aliases), 128)
+        self.assertLessEqual(len(aliases), 32)
         self.assertEqual(self.service.get_cached('Example', 'Artist')['key'], 'Example|Artist')
 
     def test_exact_versions_keep_their_own_payload(self):
@@ -68,8 +69,8 @@ class LyricsCacheTests(unittest.TestCase):
     def test_concurrent_reads_and_inserts_stay_bounded(self):
         with ThreadPoolExecutor(max_workers=8) as executor:
             list(executor.map(lambda index: self.service.fetch_sync(f'Parallel {index}', 'Artist'), range(180)))
-        self.assertLessEqual(len(self.service._memory_cache), 128)
-        self.assertLessEqual(len(getattr(self.service, '_memory_aliases', {})), 128)
+        self.assertLessEqual(len(self.service._memory_cache), 32)
+        self.assertLessEqual(len(getattr(self.service, '_memory_aliases', {})), 32)
 
 
 if __name__ == '__main__':

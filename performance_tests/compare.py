@@ -70,7 +70,7 @@ def main():
                 raise RuntimeError('Source changed during comparison; rerun after edits settle')
             reports[version].append(json.loads((TEST_ROOT / 'results' / (label + '.json')).read_text(encoding='utf-8')))
     comparisons = []
-    metrics = ('cpu_percent', 'private_commit_mean_mib', 'working_set_mean_mib',
+    metrics = ('cpu_percent', 'private_working_set_mean_mib', 'private_commit_mean_mib', 'working_set_mean_mib',
                'frames_per_second', 'frame_p95_ms', 'frame_p99_ms')
     for name in [row['name'] for row in reports['baseline'][0]['scenarios']]:
         comparison = {'scenario': name}
