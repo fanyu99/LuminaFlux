@@ -5,11 +5,13 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 test_root = Path(__file__).resolve().parent
 source_root = test_root / 'optimized' if (test_root / 'optimized/main.py').exists() else test_root.parent
 sys.path.insert(0, str(source_root))
 from backend.lyrics_service import LyricsService, make_track_key
+from backend import lyrics_service
 
 
 class LyricsCacheTests(unittest.TestCase):
@@ -41,13 +43,18 @@ class LyricsCacheTests(unittest.TestCase):
         self.assertNotIn(make_track_key('Track 1', 'Artist'), self.service._memory_cache)
 
     def test_evicted_song_loads_from_disk_with_requested_key(self):
-        original = self.service.fetch_sync('Track 0', 'Artist')
+        original = self.service.fetch_sync('Track 0', 'Artist', 'Album')
         for index in range(1, 145):
             self.service.fetch_sync(f'Track {index}', 'Artist')
-        with patch('backend.lyrics_service._fetch_from_qq', side_effect=AssertionError('Network requested')):
-            restored = self.service.fetch_sync('Track 0', 'Artist')
+        self.assertNotIn(original['key'], self.service._memory_cache)
+        restored = LyricsService().get_cached('Track 0', 'Artist', 'Album')
         self.assertEqual(original, restored)
-        self.assertLessEqual(len(self.service._memory_cache), 32)
+
+    def test_transient_miss_does_not_block_a_retry(self):
+        with patch.object(lyrics_service, '_fetch_from_qq', return_value=[]):
+            self.assertEqual(self.service.fetch_sync('Retry', 'Artist')['lines'], [])
+        self.assertIsNone(self.service.get_cached('Retry', 'Artist'))
+        self.assertTrue(self.service.fetch_sync('Retry', 'Artist')['lines'])
 
     def test_normalized_alias_is_removed_with_owner(self):
         self.service.fetch_sync('Example (Live)', 'Artist / Guest')
@@ -71,6 +78,48 @@ class LyricsCacheTests(unittest.TestCase):
             list(executor.map(lambda index: self.service.fetch_sync(f'Parallel {index}', 'Artist'), range(180)))
         self.assertLessEqual(len(self.service._memory_cache), 32)
         self.assertLessEqual(len(getattr(self.service, '_memory_aliases', {})), 32)
+
+
+class LyricsSearchTests(unittest.TestCase):
+    def test_qq_checks_album_match_even_if_ranked_third_by_search(self):
+        songs = [
+            {'songname': 'Example', 'singer': [{'name': 'Artist'}], 'albumname': album, 'songmid': mid}
+            for album, mid in [('Other Edition', 'other'), ('Another Edition', 'another'), ('Album', 'correct')]
+        ]
+        requested_mids = []
+
+        def response(url, **_kwargs):
+            if 'client_search_cp' in url:
+                return {'data': {'song': {'list': songs}}}
+            mid = parse_qs(urlsplit(url).query)['songmid'][0]
+            requested_mids.append(mid)
+            return {'lyric': '[00:03.00]Test line'}
+
+        with patch.object(lyrics_service, '_http_get_json', side_effect=response):
+            lines = lyrics_service._fetch_from_qq('Example', 'Artist', 'Album')
+        self.assertEqual(requested_mids, ['correct'])
+        self.assertEqual(lines, [{'t': 3.0, 'text': 'Test line'}])
+
+    def test_netease_tries_another_edition_after_a_lyric_request_fails(self):
+        songs = [
+            {'name': 'Example', 'artists': [{'name': artist}], 'album': {'name': album}, 'id': sid}
+            for artist, album, sid in [('Other Artist', 'Album', 1), ('Artist', 'Reissue', 2), ('Artist', 'Album', 3)]
+        ]
+        requested_ids = []
+
+        def response(url, **_kwargs):
+            if '/search/' in url:
+                return {'result': {'songs': songs}}
+            sid = int(parse_qs(urlsplit(url).query)['id'][0])
+            requested_ids.append(sid)
+            if sid == 3:
+                raise OSError('Temporary request failure')
+            return {'lrc': {'lyric': '[00:03.00]Test line'}}
+
+        with patch.object(lyrics_service, '_http_get_json', side_effect=response):
+            lines = lyrics_service._fetch_from_netease('Example', 'Artist', 'Album')
+        self.assertEqual(requested_ids, [3, 2])
+        self.assertEqual(lines, [{'t': 3.0, 'text': 'Test line'}])
 
 
 if __name__ == '__main__':

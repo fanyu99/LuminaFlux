@@ -1,10 +1,4 @@
-"""Non-blocking online synced lyrics service with local disk cache.
-
-Priority:
-1. QQ Music public search + lyric endpoint
-2. LRCLIB synced lyrics fallback
-3. NetEase Cloud Music lyric fallback
-"""
+"""Fetch synced lyrics from QQ Music, LRCLIB, and NetEase with a local cache."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -15,6 +9,7 @@ import json
 import os
 import re
 import threading
+from time import monotonic
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -136,27 +131,30 @@ def _http_get_json(url: str, headers: dict[str, str] | None = None, timeout: flo
     return json.loads(raw)
 
 
-def _score_candidate(title: str, artist: str, cand_title: str, cand_artist: str) -> int:
-    nt = _normalize_match(title)
-    na = _normalize_match(artist)
-    nct = _normalize_match(cand_title)
-    nca = _normalize_match(cand_artist)
-    score = 0
-    if nt and nct:
-        if nt == nct:
-            score += 60
-        elif nt in nct or nct in nt:
-            score += 35
-    if na and nca:
-        if na == nca:
-            score += 40
-        elif na in nca or nca in na:
-            score += 25
-    # Slight penalty for DJ/karaoke unless user asked for it
-    for bad in ("dj", "伴奏", "instrumental", "karaoke"):
-        if bad in nct and bad not in nt:
-            score -= 25
-    return score
+def _rank_matching_songs(
+    title: str,
+    artist: str,
+    album: str,
+    songs: list[dict[str, Any]],
+    metadata: Callable[[dict[str, Any]], tuple[str, str, str]],
+) -> list[dict[str, Any]]:
+    requested_title = _normalize_match(title)
+    requested_artist = _normalize_match(artist)
+    requested_album = _normalize_match(_clean_text(album))
+    ranked = []
+    for song in songs:
+        song_title, song_artist, song_album = metadata(song)
+        if not _candidate_matches(title, artist, "", song_title, song_artist):
+            continue
+        same_title = requested_title == _normalize_match(song_title)
+        same_album = bool(requested_album and requested_album == _normalize_match(_clean_text(song_album)))
+        # Reissues and localized album names can differ. For those, require the full title.
+        if album and song_album and not same_album and not same_title:
+            continue
+        same_artist = requested_artist == _normalize_match(song_artist)
+        ranked.append(((same_title, same_album, same_artist), song))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [song for _, song in ranked]
 
 
 def _fetch_from_qq(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
@@ -169,44 +167,32 @@ def _fetch_from_qq(title: str, artist: str, album: str = "") -> list[dict[str, A
             queries.append(q_str)
 
     headers = {"Referer": "https://y.qq.com/"}
+    checked_mids: set[str] = set()
     for query in queries:
         try:
             q = urllib.parse.urlencode({"w": query, "format": "json", "n": 5, "p": 1})
             data = _http_get_json(f"https://c.y.qq.com/soso/fcgi-bin/client_search_cp?{q}", headers=headers)
-            songs = data.get("data", {}).get("song", {}).get("list", [])
-            if not songs:
+            songs = data.get("data", {}).get("song", {}).get("list") or []
+        except Exception:
+            continue
+        ranked = _rank_matching_songs(title, artist, album, songs, lambda song: (
+            song.get("songname") or "",
+            "/".join(singer.get("name") or "" for singer in song.get("singer") or []),
+            song.get("albumname") or "",
+        ))
+        for song in ranked:
+            mid = song.get("songmid")
+            if not mid or mid in checked_mids:
                 continue
-            ranked = sorted(
-                songs,
-                key=lambda s: _score_candidate(
-                    title,
-                    artist,
-                    s.get("songname", ""),
-                    "/".join(sg.get("name", "") for sg in s.get("singer", [])),
-                ),
-                reverse=True,
-            )
-            for song in ranked[:2]:
-                candidate_artist = "/".join(sg.get("name", "") for sg in song.get("singer", []))
-                if not _candidate_matches(
-                    title,
-                    artist,
-                    album,
-                    song.get("songname", ""),
-                    candidate_artist,
-                    song.get("albumname", ""),
-                ):
-                    continue
-                mid = song.get("songmid")
-                if not mid:
-                    continue
+            checked_mids.add(mid)
+            try:
                 lurl = f"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={urllib.parse.quote(mid)}&format=json&nobase64=1"
                 ldata = _http_get_json(lurl, headers=headers)
                 lines = parse_lrc(ldata.get("lyric", ""))
                 if lines:
                     return lines
-        except Exception:
-            continue
+            except Exception:
+                continue
     return []
 
 
@@ -222,21 +208,15 @@ def _fetch_from_lrclib(title: str, artist: str, album: str = "") -> list[dict[st
         )
         if not isinstance(items, list):
             return []
-        for item in items:
-            if not _candidate_matches(
-                title,
-                artist,
-                album,
-                item.get("trackName", ""),
-                item.get("artistName", ""),
-                item.get("albumName", ""),
-            ):
-                continue
-            synced = item.get("syncedLyrics") or ""
-            if synced:
-                lines = parse_lrc(synced)
-                if lines:
-                    return lines
+        ranked = _rank_matching_songs(title, artist, album, items, lambda item: (
+            item.get("trackName") or "",
+            item.get("artistName") or "",
+            item.get("albumName") or "",
+        ))
+        for item in ranked:
+            lines = parse_lrc(item.get("syncedLyrics") or "")
+            if lines:
+                return lines
     except Exception:
         pass
     return []
@@ -248,34 +228,19 @@ def _fetch_from_netease(title: str, artist: str, album: str = "") -> list[dict[s
         q = urllib.parse.urlencode({"s": query, "type": 1, "limit": 5})
         headers = {"Referer": "https://music.163.com/"}
         data = _http_get_json(f"https://music.163.com/api/search/get/web?{q}", headers=headers)
-        songs = data.get("result", {}).get("songs", [])
-        if not songs:
-            return []
-        ranked = sorted(
-            songs,
-            key=lambda s: _score_candidate(
-                title,
-                artist,
-                s.get("name", ""),
-                "/".join(ar.get("name", "") for ar in s.get("artists", [])),
-            ),
-            reverse=True,
-        )
-        for song in ranked[:2]:
-            candidate_artist = "/".join(ar.get("name", "") for ar in song.get("artists", []))
-            candidate_album = (song.get("album") or {}).get("name", "")
-            if not _candidate_matches(
-                title,
-                artist,
-                album,
-                song.get("name", ""),
-                candidate_artist,
-                candidate_album,
-            ):
-                continue
-            sid = song.get("id")
-            if not sid:
-                continue
+        songs = data.get("result", {}).get("songs") or []
+    except Exception:
+        return []
+    ranked = _rank_matching_songs(title, artist, album, songs, lambda song: (
+        song.get("name") or "",
+        "/".join(singer.get("name") or "" for singer in song.get("artists") or []),
+        (song.get("album") or {}).get("name") or "",
+    ))
+    for song in ranked:
+        sid = song.get("id")
+        if not sid:
+            continue
+        try:
             ldata = _http_get_json(
                 f"https://music.163.com/api/song/lyric?id={sid}&lv=1&kv=1&tv=-1",
                 headers=headers,
@@ -283,8 +248,8 @@ def _fetch_from_netease(title: str, artist: str, album: str = "") -> list[dict[s
             lines = parse_lrc(ldata.get("lrc", {}).get("lyric", ""))
             if lines:
                 return lines
-    except Exception:
-        pass
+        except Exception:
+            continue
     return []
 
 
@@ -384,10 +349,13 @@ class LyricsService:
         pending = set(future_map.keys())
         source = "none"
         lines: list[dict[str, Any]] = []
-        deadline_budget = 4.5
+        deadline = monotonic() + 4.5
 
-        while pending and deadline_budget > 0:
-            done, pending = wait(pending, timeout=deadline_budget, return_when=FIRST_COMPLETED)
+        while pending:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
             if not done:
                 break
             for fut in done:
@@ -401,21 +369,23 @@ class LyricsService:
                     break
             if lines:
                 break
-            deadline_budget = 0.0 if not pending else 2.5
+        for fut in pending:
+            fut.cancel()
 
         payload = {
             "key": key,
             "title": title,
             "artist": artist,
+            "album": album,
             "source": source,
             "lines": lines,
         }
-        with self._lock:
-            self._remember(key, self._norm_key(title, artist, album), payload)
-
-        # Only persist hits so transient network errors don't permanently poison cache
+        # Cache hits only, so revisiting a track can retry a transient search failure.
         if lines:
-            for ck in ({key, self._norm_key(title, artist, album)}):
+            norm_key = self._norm_key(title, artist, album)
+            with self._lock:
+                self._remember(key, norm_key, payload)
+            for ck in {key, norm_key}:
                 try:
                     with open(self._cache_file(ck), "w", encoding="utf-8") as f:
                         json.dump({**payload, "key": ck}, f, ensure_ascii=False)

@@ -1035,6 +1035,12 @@
     liquid.setParams({ isPlaying });
   }
 
+  function lyricTrackKey({ title, artist, album }) {
+    const parts = [(title || "").trim(), (artist || "").trim()];
+    if (album && album.trim()) parts.push(album.trim());
+    return parts.join("|");
+  }
+
   function applyMediaState(snap) {
     if (!snap) return;
     state.lastPushAt = Date.now();
@@ -1053,7 +1059,7 @@
       state.pendingPlayUntil = 0;
     }
 
-    const prevKey = `${state.media.title}|${state.media.artist}`;
+    const prevKey = lyricTrackKey(state.media);
     const canKeepCover = Boolean(
       snap.coverUnchanged &&
       (snap.coverHash === undefined || snap.coverHash === state.media.coverHash)
@@ -1067,7 +1073,7 @@
       coverHash: nextCoverHash,
       isPlaying: effectivePlaying,
     };
-    const nextKey = `${state.media.title}|${state.media.artist}`;
+    const nextKey = lyricTrackKey(state.media);
     if (prevKey !== nextKey) {
       state.activeLyricIdx = -1;
       if (state.lyrics.key !== nextKey) {
@@ -1114,7 +1120,7 @@
 
   function applyLyricsUpdate(payload) {
     if (!payload) return;
-    const curKey = `${state.media.title}|${state.media.artist}`;
+    const curKey = lyricTrackKey(state.media);
     if (payload.key && curKey && payload.key !== curKey) return;
     state.lyrics = {
       key: payload.key || curKey,
