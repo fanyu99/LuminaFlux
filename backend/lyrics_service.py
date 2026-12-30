@@ -7,6 +7,7 @@ Priority:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import html
@@ -214,10 +215,13 @@ def _fetch_from_netease(title: str, artist: str) -> list[dict[str, Any]]:
 
 
 class LyricsService:
+    MEMORY_CACHE_LIMIT = 128
+
     def __init__(self) -> None:
         self._cache_dir = os.path.join(get_app_data_dir(), "lyrics_cache")
         os.makedirs(self._cache_dir, exist_ok=True)
-        self._memory_cache: dict[str, dict[str, Any]] = {}
+        self._memory_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._memory_aliases: dict[str, str] = {}
         self._inflight: set[str] = set()
         self._lock = threading.Lock()
 
@@ -228,6 +232,21 @@ class LyricsService:
     def _norm_key(self, title: str, artist: str = "") -> str:
         return make_track_key(_clean_text(title), _clean_text(artist).split("/")[0].strip())
 
+    def _remember(self, key: str, norm_key: str, payload: dict[str, Any]) -> None:
+        """Insert one song while holding _lock; aliases never retain lyrics payloads."""
+        self._memory_cache[key] = payload
+        self._memory_cache.move_to_end(key)
+        self._memory_aliases = {
+            alias: owner for alias, owner in self._memory_aliases.items() if owner != key
+        }
+        if payload.get("lines") and norm_key != key:
+            self._memory_aliases[norm_key] = key
+        while len(self._memory_cache) > self.MEMORY_CACHE_LIMIT:
+            evicted_key, _ = self._memory_cache.popitem(last=False)
+            self._memory_aliases = {
+                alias: owner for alias, owner in self._memory_aliases.items() if owner != evicted_key
+            }
+
     def get_cached(self, title: str, artist: str = "") -> dict[str, Any] | None:
         key = make_track_key(title, artist)
         if not title:
@@ -236,11 +255,11 @@ class LyricsService:
         candidates = [key] if norm_key == key else [key, norm_key]
         with self._lock:
             for ck in candidates:
-                if ck in self._memory_cache:
-                    hit = self._memory_cache[ck]
-                    if ck != key:
-                        hit = {**hit, "key": key}
-                    return hit
+                owner = ck if ck in self._memory_cache else self._memory_aliases.get(ck)
+                if owner in self._memory_cache:
+                    hit = self._memory_cache[owner]
+                    self._memory_cache.move_to_end(owner)
+                    return hit if hit.get("key") == key else {**hit, "key": key}
         for ck in candidates:
             path = self._cache_file(ck)
             if os.path.isfile(path):
@@ -250,8 +269,7 @@ class LyricsService:
                     if isinstance(payload, dict) and payload.get("lines"):
                         norm_payload = {**payload, "key": key}
                         with self._lock:
-                            self._memory_cache[key] = norm_payload
-                            self._memory_cache[ck] = payload
+                            self._remember(key, norm_key, norm_payload)
                         return norm_payload
                 except Exception:
                     pass
@@ -304,10 +322,7 @@ class LyricsService:
             "lines": lines,
         }
         with self._lock:
-            self._memory_cache[key] = payload
-            norm_key = self._norm_key(title, artist)
-            if lines and norm_key != key:
-                self._memory_cache[norm_key] = payload
+            self._remember(key, self._norm_key(title, artist), payload)
 
         # Only persist hits so transient network errors don't permanently poison cache
         if lines:

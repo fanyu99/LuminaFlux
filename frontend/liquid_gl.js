@@ -263,6 +263,12 @@
       this.simTime = 0;
       this.lastTime = performance.now();
       this._rafPending = false;
+      this._frameId = null;
+      this._visible = true;
+      this._contextLost = false;
+      this._geometryDirty = true;
+      this._dpr = 1;
+      this._radius = 26;
       this._transitionUntil = 0;
 
       this.onShellRect = null;
@@ -315,31 +321,56 @@
 
     _bindResize() {
       window.addEventListener("resize", () => this.resize());
+      if (typeof ResizeObserver !== "undefined") {
+        this._resizeObserver = new ResizeObserver(() => this.resize());
+        this._resizeObserver.observe(this.shellEl);
+      }
+      this.shellEl.addEventListener("transitionend", (event) => {
+        if (event.target === this.shellEl && event.propertyName === "border-radius") this.invalidate();
+      });
     }
 
     _bindContextEvents() {
       if (!this.canvas) return;
       this.canvas.addEventListener("webglcontextlost", (e) => {
         e.preventDefault();
+        this._contextLost = true;
+        if (this._frameId !== null) cancelAnimationFrame(this._frameId);
+        this._frameId = null;
         this._rafPending = false;
       });
       this.canvas.addEventListener("webglcontextrestored", () => {
         this.lastTime = performance.now();
+        this._contextLost = false;
         this._init();
         this._requestFrame();
       });
     }
 
     _requestFrame() {
-      if (this._rafPending) return;
+      if (this._rafPending || !this._visible || this._contextLost) return;
       this._rafPending = true;
-      requestAnimationFrame((t) => {
+      this._frameId = requestAnimationFrame((t) => {
+        this._frameId = null;
         this._rafPending = false;
-        this._frame(t);
+        if (this._visible && !this._contextLost) this._frame(t);
       });
     }
 
+    setVisible(visible) {
+      this._visible = Boolean(visible);
+      if (!this._visible) {
+        if (this._frameId !== null) cancelAnimationFrame(this._frameId);
+        this._frameId = null;
+        this._rafPending = false;
+        return;
+      }
+      this.lastTime = performance.now();
+      this.invalidate();
+    }
+
     invalidate(transitionMs = 0) {
+      this._geometryDirty = true;
       this._transitionUntil = Math.max(this._transitionUntil, performance.now() + transitionMs);
       this._requestFrame();
     }
@@ -348,6 +379,12 @@
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.max(1, Math.floor((this.shellEl.offsetWidth || window.innerWidth) * dpr));
       const h = Math.max(1, Math.floor((this.shellEl.offsetHeight || window.innerHeight) * dpr));
+      this._dpr = dpr;
+      this._radius = Math.min(
+        parseFloat(getComputedStyle(this.shellEl).borderRadius) || 26,
+        Math.min(w / dpr, h / dpr) * 0.5
+      ) * dpr;
+      this._geometryDirty = false;
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = w;
         this.canvas.height = h;
@@ -408,6 +445,7 @@
       }
       if (typeof params.mode === "string" && this.mode !== params.mode) {
         this.mode = params.mode;
+        this._geometryDirty = true;
         this._transitionUntil = Math.max(this._transitionUntil, performance.now() + 350);
         changed = true;
       }
@@ -450,6 +488,7 @@
 
       // Notify backend Composition backdrop clip rect (~25Hz throttle) when floating shell moves
       if (typeof this.onShellRect === "function" && now - this._lastClipSentAt >= 40) {
+        this._lastClipSentAt = now;
         const bRect = this.shellEl.getBoundingClientRect();
         const moved =
           Math.abs(bRect.left - this._lastClipRect.x) >= 0.75 ||
@@ -457,29 +496,24 @@
           Math.abs(bRect.width - this._lastClipRect.w) >= 0.75 ||
           Math.abs(bRect.height - this._lastClipRect.h) >= 0.75;
         if (moved && bRect.width > 4 && bRect.height > 4) {
-          this._lastClipSentAt = now;
           this._lastClipRect = { x: bRect.left, y: bRect.top, w: bRect.width, h: bRect.height };
           this.onShellRect(bRect.left, bRect.top, bRect.width, bRect.height);
         }
       }
 
       if (this.gl && this.prog) {
-        this.resize();
+        if (this._geometryDirty || now < this._transitionUntil || this._dpr !== Math.min(window.devicePixelRatio || 1, 2)) {
+          this.resize();
+        }
         const gl = this.gl;
         if (this.glassAlpha <= 0.001) {
           gl.clear(gl.COLOR_BUFFER_BIT);
         } else {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const ow = Math.max(8, this.shellEl.offsetWidth || window.innerWidth);
-          const oh = Math.max(8, this.shellEl.offsetHeight || window.innerHeight);
           const cx = this.canvas.width * 0.5;
           const cy = this.canvas.height * 0.5;
           const hw = this.canvas.width * 0.5;
           const hh = this.canvas.height * 0.5;
-          const rad = Math.min(
-            parseFloat(getComputedStyle(this.shellEl).borderRadius) || 26,
-            Math.min(ow, oh) * 0.5
-          ) * dpr;
+          const rad = this._radius;
 
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.useProgram(this.prog);

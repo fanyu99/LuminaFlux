@@ -208,6 +208,8 @@ class FluidCloudApp:
         return x, y
 
     def _push_js(self, fn_name: str, payload: Any) -> bool:
+        if not self.visible and fn_name in ("__onMediaState", "__onLyricsUpdate", "__onSystemTheme"):
+            return False
         win = self.window
         if win is None:
             return False
@@ -292,7 +294,7 @@ class FluidCloudApp:
                     self._push_js("__onSystemTheme", latest)
                     self.tray.update_theme(latest)
                     self.update_backdrop()
-                if self.hwnd:
+                if self.hwnd and self.visible:
                     verify_and_heal_window_dwm(
                         self.hwnd,
                         blur_strength=float(self.config.get("blur", 3.0)),
@@ -309,19 +311,61 @@ class FluidCloudApp:
         snap = self.smtc.get_snapshot(include_cover=False)
         return is_media_app_window_open(snap.get("appId") or "")
 
+    def _set_webview_memory_target(self, visible: bool) -> None:
+        """Let WebView2 release optional caches while the native window is hidden."""
+        try:
+            from System import Action
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
+
+            native = self.window.native
+
+            def apply() -> None:
+                try:
+                    core = native.browser.webview.CoreWebView2
+                    core.MemoryUsageTargetLevel = (
+                        CoreWebView2MemoryUsageTargetLevel.Normal if visible
+                        else CoreWebView2MemoryUsageTargetLevel.Low
+                    )
+                except Exception:
+                    pass
+
+            if native.InvokeRequired:
+                native.Invoke(Action(apply))
+            else:
+                apply()
+        except Exception:
+            pass
+
+    def _set_window_visible(self, visible: bool) -> None:
+        if not self.window:
+            return
+        previous = self.visible
+        try:
+            if visible:
+                self.visible = True
+                self._set_webview_memory_target(True)
+                self._push_js("__onWindowVisibility", {
+                    "visible": True,
+                    "payload": {
+                        "media": self.smtc.get_snapshot(include_cover=True),
+                        "lyrics": self._last_lyrics,
+                        "theme": self.theme,
+                    },
+                })
+                self.window.show()
+            else:
+                self._push_js("__onWindowVisibility", {"visible": False})
+                self.window.hide()
+                self.visible = False
+                self._set_webview_memory_target(False)
+        except Exception:
+            self.visible = previous
+            self._set_webview_memory_target(previous)
+            self._push_js("__onWindowVisibility", {"visible": previous})
+
     def _handle_tray_command(self, cmd: str) -> None:
         if cmd == "toggle_visible":
-            if not self.window:
-                return
-            try:
-                if self.visible:
-                    self.window.hide()
-                    self.visible = False
-                else:
-                    self.window.show()
-                    self.visible = True
-            except Exception:
-                pass
+            self._set_window_visible(not self.visible)
         elif cmd == "open_app":
             snap = self.smtc.get_snapshot(include_cover=False)
             toggle_media_app_window(snap.get("appId") or "")
@@ -355,11 +399,7 @@ class FluidCloudApp:
                     pass
         else:
             if self.window and not self.visible:
-                try:
-                    self.window.show()
-                    self.visible = True
-                except Exception:
-                    pass
+                self._set_window_visible(True)
             self._push_js("__onTrayCommand", cmd)
 
     def _on_shell_recompose(self, hwnd: int, force_recreate: bool) -> None:
@@ -496,6 +536,7 @@ class FluidCloudApp:
                 self.lyrics_service.fetch_async(title, artist, snap.get("album") or "", self._on_lyrics_loaded)
         rect = get_window_rect(self.hwnd) if self.hwnd else (0, 8, INITIAL_PILL_W, INITIAL_PILL_H)
         return {
+            "visible": self.visible,
             "media": snap,
             "lyrics": self._last_lyrics,
             "theme": self.theme,
@@ -639,9 +680,7 @@ class FluidCloudApp:
         return {"x": x, "y": y, "w": w, "h": h}
 
     def hide_window(self) -> None:
-        if self.window:
-            self.window.hide()
-            self.visible = False
+        self._set_window_visible(False)
 
     def quit_app(self) -> None:
         self._handle_tray_command("quit")
