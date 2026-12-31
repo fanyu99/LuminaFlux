@@ -4,12 +4,69 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 import urllib.error
+import urllib.parse
 import urllib.request
 
-from backend.quota_models import QuotaConfigError, QuotaError, normalize_quota_result
+from backend.quota_models import (
+    QuotaConfigError,
+    QuotaError,
+    is_private_or_loopback_host,
+    normalize_quota_result,
+    validate_quota_url,
+)
 
 NEW_API_QUOTA_DIVISOR = 500_000.0
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_REDIRECTS = 5
+_SENSITIVE_REDIRECT_HEADERS = frozenset({
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "new-api-user",
+    "x-api-key",
+    "x-token",
+})
 HttpExecutor = Callable[..., dict[str, Any]]
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validates redirect targets against SSRF/origin rules and strips credentials cross-origin."""
+
+    def __init__(
+        self,
+        initial_origin: tuple[str, str, int],
+        allowed_origin: tuple[str, str, int] | None,
+        initial_is_private: bool,
+        max_redirects: int = MAX_REDIRECTS,
+    ) -> None:
+        super().__init__()
+        self._initial_origin = initial_origin
+        self._allowed_origin = allowed_origin
+        self._initial_is_private = initial_is_private
+        self._max_redirects = max_redirects
+        self._redirect_count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        self._redirect_count += 1
+        if self._redirect_count > self._max_redirects:
+            raise QuotaError(f"Too many HTTP redirects (limit {self._max_redirects})")
+
+        target_url = urllib.parse.urljoin(req.full_url, newurl)
+        target_origin = validate_quota_url(
+            target_url,
+            allowed_origin=self._allowed_origin,
+            block_private=not self._initial_is_private,
+            resolve_dns=not self._initial_is_private,
+            error_cls=QuotaError,
+        )
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, target_url)
+        if new_req is not None and target_origin != self._initial_origin:
+            for hdr_map in (new_req.headers, new_req.unredirected_hdrs):
+                for key in list(hdr_map.keys()):
+                    if key.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        hdr_map.pop(key, None)
+        return new_req
 
 
 def execute_http_request(
@@ -18,8 +75,18 @@ def execute_http_request(
     headers: dict[str, str] | None = None,
     body: Any = None,
     timeout: float = 10.0,
+    *,
+    allowed_origin: tuple[str, str, int] | None = None,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
 ) -> dict[str, Any]:
-    """Perform an HTTP request using stdlib `urllib.request`."""
+    """Perform a hardened HTTP request using stdlib `urllib.request`."""
+    initial_origin = validate_quota_url(
+        url,
+        allowed_origin=allowed_origin,
+        error_cls=QuotaError,
+    )
+    initial_is_private = is_private_or_loopback_host(initial_origin[1], resolve_dns=False)
+
     req_headers: dict[str, str] = {
         "User-Agent": "LuminaFlux/1.0",
         "Accept": "application/json",
@@ -46,12 +113,22 @@ def execute_http_request(
         headers=req_headers,
         method=str(method or "GET").upper(),
     )
+    opener = urllib.request.build_opener(
+        _SafeRedirectHandler(initial_origin, allowed_origin, initial_is_private)
+    )
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", resp.getcode()))
             resp_headers = dict(resp.headers.items()) if resp.headers else {}
-            raw_text = resp.read().decode("utf-8", errors="replace")
+            raw_bytes = resp.read(max_response_bytes + 1)
+            if len(raw_bytes) > max_response_bytes:
+                raise QuotaError(
+                    f"HTTP response exceeded maximum allowed size ({max_response_bytes} bytes)"
+                )
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
+    except QuotaError:
+        raise
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:

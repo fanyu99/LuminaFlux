@@ -102,11 +102,13 @@ SPI_GETWORKAREA = 0x0030
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+SWP_NOCOPYBITS = 0x0100
 
 SW_SHOW = 5
 SW_MINIMIZE = 6
 SW_RESTORE = 9
 
+DWMWA_TRANSITIONS_FORCEDISABLED = 3
 DWMWA_USE_HOSTBACKDROPBRUSH = 17
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
@@ -366,6 +368,10 @@ def force_black_backdrop(hwnd: int) -> None:
     """
     if not hwnd:
         return
+    h = int(hwnd)
+    added_guard = h not in _enforcing_hwnds
+    if added_guard:
+        _enforcing_hwnds.add(h)
     GWL_STYLE = -16
     WS_CLIPCHILDREN = 0x02000000
     old_style = None
@@ -395,6 +401,8 @@ def force_black_backdrop(hwnd: int) -> None:
                 user32.SetWindowLongW(hwnd, GWL_STYLE, old_style)
         except Exception:
             pass
+        if added_guard:
+            _enforcing_hwnds.discard(h)
 
 def enforce_transparent_dwm_attributes(hwnd: int) -> None:
     """Enforce transparent glass DWM invariants and disable Mica system backdrop."""
@@ -427,6 +435,12 @@ def enforce_transparent_dwm_attributes(hwnd: int) -> None:
             pass
 
         _disable_system_backdrop(h)
+
+        try:
+            val_trans = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ctypes.byref(val_trans), 4)
+        except Exception:
+            pass
 
         try:
             val_hb = ctypes.c_int(1)
@@ -702,7 +716,7 @@ def move_and_resize_window(
             int(round(y)),
             max(40, int(round(width))),
             max(40, int(round(height))),
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
         )
         if radius_px is not None:
             _last_radius_px[hwnd] = int(radius_px)
@@ -739,12 +753,10 @@ def move_and_resize_window(
                     offset_y=offset_y,
                     geo_w=geo_w,
                     geo_h=geo_h,
+                    wait=True,
                 )
         elif radius_px is not None and not _IS_WIN11:
             apply_rounded_region(hwnd, radius_px=int(radius_px), pad_px=eff_pad)
-        force_black_backdrop(hwnd)
-        # Force clean redraw so no stale frame lingers when resizing
-        user32.RedrawWindow(hwnd, None, None, 0x0085)  # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN
     except Exception:
         pass
 

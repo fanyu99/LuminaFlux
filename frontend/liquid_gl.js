@@ -486,6 +486,12 @@
       lerpVec3(this.currentColors.secondary, this.targetColors.secondary, cLerp);
       lerpVec3(this.currentColors.accent, this.targetColors.accent, cLerp);
 
+      if (this.gl && this.prog) {
+        if (this._geometryDirty || now < this._transitionUntil || this._dpr !== Math.min(window.devicePixelRatio || 1, 2)) {
+          this.resize();
+        }
+      }
+
       // Notify backend Composition backdrop clip rect (~25Hz stationary, ~60Hz during morph)
       const clipInterval = now < this._transitionUntil ? 16 : 40;
       if (typeof this.onShellRect === "function" && now - this._lastClipSentAt >= clipInterval) {
@@ -505,9 +511,6 @@
       }
 
       if (this.gl && this.prog) {
-        if (this._geometryDirty || now < this._transitionUntil || this._dpr !== Math.min(window.devicePixelRatio || 1, 2)) {
-          this.resize();
-        }
         const gl = this.gl;
         if (this.glassAlpha <= 0.001) {
           gl.clear(gl.COLOR_BUFFER_BIT);

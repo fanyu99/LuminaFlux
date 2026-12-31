@@ -205,6 +205,10 @@
     winRect: { x: 0, y: 8, w: SIZES.pill.w, h: SIZES.pill.h },
     workArea: { left: 0, top: 0, width: 1920, height: 1040 },
 
+    // Quota detail card desired visibility (drives hover expand / collapse animation)
+    quotaDetailDesired: false,
+    quotaDetailItemId: "",
+
     // Timers
     hoverExpandTimer: null,
     idleCollapseTimer: null,
@@ -214,6 +218,7 @@
 
     // Morph state
     isMorphing: false,
+    morphResizing: false,
     morphToken: 0,
     morphSettleTimer: null,
     morphTargetRect: null,
@@ -222,6 +227,7 @@
 
   const liquid = new window.LiquidGL(els.canvas, els.shell);
   liquid.onShellRect = (x, y, w, h, r) => {
+    if (state.morphResizing) return;
     const a = api();
     if (a && a.update_backdrop_clip) {
       const radius = typeof r === "number" && isFinite(r) ? r : currentRadius();
@@ -812,10 +818,17 @@
       state.morphSettleTimer = null;
     }
     state.isMorphing = false;
+    state.morphResizing = false;
     els.shell.classList.remove("is-morphing", "is-morph-init");
     if (els.lyricsPanel) {
       els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
       els.lyricsPanel.classList.toggle("hidden", !state.config.showLyricsPanel);
+    }
+    if (els.quotaDetailCard) {
+      els.quotaDetailCard.classList.remove("is-detail-morphing", "is-detail-collapsed");
+      els.quotaDetailCard.style.removeProperty("--detail-h");
+      els.quotaDetailCard.classList.toggle("hidden", !state.quotaDetailDesired);
+      if (!state.quotaDetailDesired) els.quotaDetailCard.innerHTML = "";
     }
     clearMorphInlineStyles();
     clearViewMorphClasses();
@@ -825,21 +838,26 @@
     }
   }
 
-  function animateLyricsPanelToggle(show) {
+  /**
+   * Generic "expand / collapse a card panel" morph shared by the lyrics panel and the quota
+   * detail card: the native window grows to an envelope, the shell animates its height while the
+   * panel itself animates height / opacity / margin via its collapsed class.
+   */
+  async function animateCardPanelToggle(panel, show, cfg) {
+    const morphCls = cfg.morphClass;
+    const collapsedCls = cfg.collapsedClass;
+    const panelAnim = cfg.panelAnim !== false;
+
     if (state.mode !== "expanded" || reducedMotion.matches) {
       cancelActiveMorph(false);
-      els.lyricsPanel.classList.toggle("hidden", !show);
+      cfg.applyFinal(show);
       syncWindowSizeAnchoredCenter();
-      if (show) {
-        state.activeLyricIdx = -1;
-        updateLiveProgressAndLyrics();
-        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
-        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
-      }
+      if (cfg.onInstant) cfg.onInstant(show);
       return;
     }
 
-    // 1. Capture current shell geometry BEFORE changing lyrics panel
+    // 1. Capture current shell geometry BEFORE changing the panel
+    const panelHBefore = panel.offsetHeight || 0;
     const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
     const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
     const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
@@ -863,16 +881,21 @@
     }
     clearViewMorphClasses();
 
-    // 3. Measure target card height with final lyrics visibility
+    // 3. Measure target card height with final panel visibility
     els.shell.classList.add("is-morph-init");
     els.shell.classList.remove("is-morphing");
     els.shell.style.height = "";
     els.shell.style.left = "";
     els.shell.style.top = "";
     els.shell.style.width = `${SIZES.cardBase.w}px`;
-    els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
-    els.lyricsPanel.classList.toggle("hidden", !show);
+    panel.classList.remove(morphCls, collapsedCls);
+    if (cfg.heightVar) panel.style.removeProperty(cfg.heightVar);
+    cfg.applyFinal(show);
     const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode("expanded", fromWinRect);
+    if (cfg.heightVar) {
+      const fullH = show ? (panel.offsetHeight || panelHBefore) : (panelHBefore || panel.offsetHeight || 0);
+      panel.style.setProperty(cfg.heightVar, `${fullH}px`);
+    }
 
     // 4. Compute union envelope & initial atomic clip rect
     const envLeft = Math.min(fromWinRect.x, toWinRect.x);
@@ -894,37 +917,37 @@
     const clipY = (fromWinRect.y - envWinRect.y) + PAD;
     const initClip = [clipX, clipY, fromShellW, fromShellH];
 
-    // 5. Resize native window once to envelope with atomic clip
-    state.winRect = { ...envWinRect };
-    state.morphTargetRect = { ...toWinRect };
-    state.morphTargetRadius = toR;
-    state.isMorphing = true;
-    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
-
-    // 6. Keep lyrics panel visible during both expand and collapse animations
-    els.lyricsPanel.classList.remove("hidden");
-    els.lyricsPanel.classList.toggle("is-lyrics-collapsed", show);
-
-    // 7. Apply `from` inline styles, force reflow, then enable morph transitions
+    // 5. Keep the panel visible during both expand and collapse animations & apply `from` inline styles
+    panel.classList.remove("hidden");
+    if (panelAnim) panel.classList.toggle(collapsedCls, show);
     els.shell.style.width = `${fromShellW}px`;
     els.shell.style.height = `${fromShellH}px`;
     els.shell.style.borderRadius = `${fromRadius}px`;
     els.shell.style.left = `${fromLeft}px`;
     els.shell.style.top = `${fromTop}px`;
     void els.shell.offsetWidth;
+
+    // 6. Synchronously resize native window to envelope with atomic clip before animating
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+    if (token !== state.morphToken) return;
+    state.morphResizing = false;
+    liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+    // 7. Enable morph transitions & drive WebGL2 / backdrop clip tracking
+    void els.shell.offsetWidth;
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
-    els.lyricsPanel.classList.add("is-lyrics-morphing");
-
-    // 8. Drive WebGL2 & backdrop clip tracking at ~60Hz during morph
+    if (panelAnim) panel.classList.add(morphCls);
     liquid.invalidate(MORPH_DURATION_MS + 40);
     syncBackgroundLayers();
-    if (show) {
-      state.activeLyricIdx = -1;
-      updateLiveProgressAndLyrics();
-    }
+    if (cfg.onMorphStart) cfg.onMorphStart(show);
 
-    // 9. Animate to target geometry on next frame
+    // 8. Animate to target geometry on next frame
     requestAnimationFrame(() => {
       if (token !== state.morphToken) return;
       els.shell.style.width = `${toShellW}px`;
@@ -932,30 +955,64 @@
       els.shell.style.borderRadius = `${toR}px`;
       els.shell.style.left = `${toLeft}px`;
       els.shell.style.top = `${toTop}px`;
-      els.lyricsPanel.classList.toggle("is-lyrics-collapsed", !show);
+      if (panelAnim) panel.classList.toggle(collapsedCls, !show);
     });
 
-    // 10. Settle native window back to tight target bounds
+    // 9. Settle native window back to tight target bounds
     state.morphSettleTimer = setTimeout(async () => {
       if (token !== state.morphToken) return;
       state.morphSettleTimer = null;
+      state.morphResizing = true;
+      if (toLeft !== 0 || toTop !== 0) {
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        els.shell.style.left = "";
+        els.shell.style.top = "";
+      }
       state.winRect = { ...toWinRect };
       await queueWindowBounds(toWinRect, toR);
       if (token !== state.morphToken) return;
+      state.morphResizing = false;
       state.isMorphing = false;
       els.shell.classList.add("is-morph-init");
       els.shell.classList.remove("is-morphing");
-      els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
-      els.lyricsPanel.classList.toggle("hidden", !show);
+      panel.classList.remove(morphCls, collapsedCls);
+      if (cfg.heightVar) panel.style.removeProperty(cfg.heightVar);
+      cfg.applyFinal(show);
+      if (cfg.onSettled) cfg.onSettled(show);
       clearMorphInlineStyles();
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
       requestAnimationFrame(() => {
         if (token !== state.morphToken) return;
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
-        if (show) scrollActiveLyricToCenter(true);
+        if (cfg.onAfterLayout) cfg.onAfterLayout(show);
       });
     }, MORPH_DURATION_MS + 40);
+  }
+
+  function animateLyricsPanelToggle(show) {
+    animateCardPanelToggle(els.lyricsPanel, show, {
+      morphClass: "is-lyrics-morphing",
+      collapsedClass: "is-lyrics-collapsed",
+      applyFinal: (s) => els.lyricsPanel.classList.toggle("hidden", !s),
+      onInstant: (s) => {
+        if (!s) return;
+        state.activeLyricIdx = -1;
+        updateLiveProgressAndLyrics();
+        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
+        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+      },
+      onMorphStart: (s) => {
+        if (!s) return;
+        state.activeLyricIdx = -1;
+        updateLiveProgressAndLyrics();
+      },
+      onAfterLayout: (s) => {
+        if (s) scrollActiveLyricToCenter(true);
+      },
+    });
   }
 
   function computeTargetRectForMode(mode, anchorWinRect) {
@@ -1014,7 +1071,7 @@
     });
   }
 
-  function setMode(nextMode, impulse = true) {
+  async function setMode(nextMode, impulse = true) {
     if (nextMode !== "pill" && nextMode !== "expanded" && nextMode !== "bubble") return;
     clearTimeout(state.hoverExpandTimer);
     clearTimeout(state.idleCollapseTimer);
@@ -1125,19 +1182,25 @@
     const clipY = (fromWinRect.y - envWinRect.y) + PAD;
     const initClip = [clipX, clipY, fromShellW, fromShellH];
 
-    // 7. Resize native window once to envelope with atomic initial clip
-    state.winRect = { ...envWinRect };
-    state.morphTargetRect = { ...toWinRect };
-    state.morphTargetRadius = toR;
-    state.isMorphing = true;
-    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
-
-    // 8. Apply `from` inline styles while transition disabled, force reflow, then enable morphing
+    // 7. Apply `from` inline styles while transition disabled, then synchronously resize native window to envelope
     els.shell.style.width = `${fromShellW}px`;
     els.shell.style.height = `${fromShellH}px`;
     els.shell.style.borderRadius = `${fromRadius}px`;
     els.shell.style.left = `${fromLeft}px`;
     els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+    if (token !== state.morphToken) return;
+    state.morphResizing = false;
+    liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+    // 8. Enable morphing
     void els.shell.offsetWidth;
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
@@ -1167,14 +1230,23 @@
     state.morphSettleTimer = setTimeout(async () => {
       if (token !== state.morphToken) return;
       state.morphSettleTimer = null;
+      state.morphResizing = true;
+      if (toLeft !== 0 || toTop !== 0) {
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        els.shell.style.left = "";
+        els.shell.style.top = "";
+      }
       state.winRect = { ...toWinRect };
       await queueWindowBounds(toWinRect, toR);
       if (token !== state.morphToken) return;
+      state.morphResizing = false;
       state.isMorphing = false;
       els.shell.classList.add("is-morph-init");
       els.shell.classList.remove("is-morphing");
       clearViewMorphClasses();
       clearMorphInlineStyles();
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
       requestAnimationFrame(() => {
         if (token !== state.morphToken) return;
         els.shell.classList.remove("is-morph-init");
@@ -1781,16 +1853,52 @@
     els.quotaDetailCard.addEventListener("pointerleave", () => {
       clearTimeout(quotaHoverTimer);
       quotaHoverTimer = setTimeout(() => {
-        if (!state.selectedQuotaId) {
-          renderQuotaDetail(null);
-          syncQuotaCardHeight();
-        }
+        if (!state.selectedQuotaId) setQuotaDetailAnimated(null);
       }, 140);
+    });
+  }
+
+  function setQuotaDetailAnimated(item) {
+    const card = els.quotaDetailCard;
+    if (!card) return;
+    const show = Boolean(item);
+    const nextId = item ? String(item.id || item.name || "__item__") : "";
+    const wasVisible = !card.classList.contains("hidden");
+    const wasDesired = state.quotaDetailDesired;
+    if (!show && !wasVisible) {
+      state.quotaDetailDesired = false;
+      state.quotaDetailItemId = "";
+      return;
+    }
+    if (show && wasDesired && state.quotaDetailItemId === nextId) {
+      return;
+    }
+    state.quotaDetailDesired = show;
+    state.quotaDetailItemId = nextId;
+    if (state.mode !== "expanded" || state.activeTab !== "quota") {
+      renderQuotaDetail(item);
+      return;
+    }
+    animateCardPanelToggle(card, show, {
+      morphClass: "is-detail-morphing",
+      collapsedClass: "is-detail-collapsed",
+      heightVar: "--detail-h",
+      // Switching between two visible items only resizes the shell; show/hide animates the card.
+      panelAnim: !(show && wasVisible && wasDesired),
+      applyFinal: (s) => {
+        if (s) renderQuotaDetail(item);
+        else card.classList.add("hidden");
+      },
+      onSettled: (s) => {
+        if (!s) card.innerHTML = "";
+      },
     });
   }
 
   function renderQuotaDetail(item) {
     if (!els.quotaDetailCard) return;
+    state.quotaDetailDesired = Boolean(item);
+    state.quotaDetailItemId = item ? String(item.id || item.name || "__item__") : "";
     if (!item) {
       els.quotaDetailCard.classList.add("hidden");
       els.quotaDetailCard.innerHTML = "";
@@ -1937,15 +2045,13 @@
           if (!item) return;
           tile.addEventListener("pointerenter", () => {
             clearTimeout(quotaHoverTimer);
-            renderQuotaDetail(item);
-            syncQuotaCardHeight();
+            setQuotaDetailAnimated(item);
           });
           tile.addEventListener("pointerleave", () => {
             clearTimeout(quotaHoverTimer);
             quotaHoverTimer = setTimeout(() => {
               if (!state.selectedQuotaId && !(els.quotaDetailCard && els.quotaDetailCard.matches(":hover"))) {
-                renderQuotaDetail(null);
-                syncQuotaCardHeight();
+                setQuotaDetailAnimated(null);
               }
             }, 140);
           });
@@ -1956,8 +2062,7 @@
             els.cardQuotaGrid.querySelectorAll(".mini-quota-tile").forEach((el) => {
               el.classList.toggle("is-selected", !isSame && el === tile);
             });
-            renderQuotaDetail(isSame ? null : item);
-            syncQuotaCardHeight();
+            setQuotaDetailAnimated(isSame ? null : item);
           });
         });
 
@@ -1997,7 +2102,7 @@
     renderQuotaViews();
   }
 
-  function setActiveTab(tab) {
+  async function setActiveTab(tab) {
     const nextTab = tab === "quota" ? "quota" : "music";
     const prevTab = state.activeTab;
     if (prevTab === nextTab) {
@@ -2084,18 +2189,24 @@
     const toTop = toWinRect.y - envWinRect.y;
     const initClip = [(fromWinRect.x - envWinRect.x) + PAD, (fromWinRect.y - envWinRect.y) + PAD, fromShellW, fromShellH];
 
-    state.winRect = { ...envWinRect };
-    state.morphTargetRect = { ...toWinRect };
-    state.morphTargetRadius = toR;
-    state.isMorphing = true;
-    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
-
-    // 4. Animate shell morph + incoming pane slide
     els.shell.style.width = `${fromShellW}px`;
     els.shell.style.height = `${fromShellH}px`;
     els.shell.style.borderRadius = `${fromRadius}px`;
     els.shell.style.left = `${fromLeft}px`;
     els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+    if (token !== state.morphToken) return;
+    state.morphResizing = false;
+    liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+    // 4. Animate shell morph + incoming pane slide
     void els.shell.offsetWidth;
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
@@ -2117,14 +2228,23 @@
     state.morphSettleTimer = setTimeout(async () => {
       if (token !== state.morphToken) return;
       state.morphSettleTimer = null;
+      state.morphResizing = true;
+      if (toLeft !== 0 || toTop !== 0) {
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        els.shell.style.left = "";
+        els.shell.style.top = "";
+      }
       state.winRect = { ...toWinRect };
       await queueWindowBounds(toWinRect, toR);
       if (token !== state.morphToken) return;
+      state.morphResizing = false;
       state.isMorphing = false;
       els.shell.classList.add("is-morph-init");
       els.shell.classList.remove("is-morphing");
       clearViewMorphClasses();
       clearMorphInlineStyles();
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
       requestAnimationFrame(() => {
         if (token !== state.morphToken) return;
         els.shell.classList.remove("is-morph-init");

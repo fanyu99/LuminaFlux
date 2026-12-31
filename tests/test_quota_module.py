@@ -730,3 +730,215 @@ class CCSwitchImportTests(unittest.TestCase):
         self.assertEqual(found[0]["credentials"], {"apiKey": "k1"})
         self.assertEqual((custom["sourceType"], custom["baseUrl"]), ("remote_script", "https://x.test/v1"))
         self.assertNotIn("apiKey", ds)
+
+    def test_reads_db_path_with_hash_character(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "user#name"
+            sub.mkdir()
+            db = sub / "cc-switch.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, meta TEXT)")
+            conn.execute(
+                "INSERT INTO providers VALUES (?,?,?,?,?)",
+                (
+                    "a",
+                    "claude",
+                    "DS",
+                    json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://api.deepseek.com", "ANTHROPIC_API_KEY": "k1"}}),
+                    json.dumps({"usage_script": {"enabled": True, "code": "", "templateType": "balance"}}),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            found = read_ccswitch_quotas(db)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["credentials"], {"apiKey": "k1"})
+
+
+class QuotaSecurityAndConcurrencyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = QuotaJSRunner()
+
+    def test_sandbox_blocks_prototype_escape_and_eval(self) -> None:
+        vectors = [
+            '({ request: { url: "https://example.com" }, extractor: function(r) { return { x: r.constructor.constructor("return process")() }; } })',
+            '({ request: { url: "https://example.com" }, extractor: function() { return { x: this.constructor.constructor("return process")() }; } })',
+            '({ request: { url: "https://example.com" }, extractor: function() { return { x: eval("1+1") }; } })',
+            '({ request: { url: "https://example.com" }, extractor: function() { return { x: Function("return 1")() }; } })',
+        ]
+        for script in vectors:
+            with self.assertRaises(QuotaScriptError):
+                self.runner.run_extractor(script, {"a": 1})
+
+    def test_script_size_cap_enforced(self) -> None:
+        from backend.quota_js_runner import MAX_SCRIPT_BYTES
+
+        oversized = "/* " + ("a" * (MAX_SCRIPT_BYTES + 100)) + " */ ({ request: { url: 'https://example.com' }, extractor: function() { return {}; } })"
+        with self.assertRaises(QuotaScriptError) as ctx:
+            self.runner.run_extractor(oversized, {})
+        self.assertIn("size", str(ctx.exception).lower())
+
+    def test_same_origin_and_https_enforced_for_remote_script(self) -> None:
+        evil_host = '({ request: { url: "https://evil.example.com/steal", method: "GET" }, extractor: function() { return {}; } })'
+        with self.assertRaises(QuotaScriptError) as ctx:
+            self.runner.build_request(evil_host, {"baseUrl": "https://api.example.com"})
+        self.assertIn("origin", str(ctx.exception).lower())
+
+        scheme_downgrade = '({ request: { url: "http://api.example.com/v1", method: "GET" }, extractor: function() { return {}; } })'
+        with self.assertRaises(QuotaScriptError):
+            self.runner.build_request(scheme_downgrade, {"baseUrl": "https://api.example.com"})
+
+        http_no_base = '({ request: { url: "http://example.com/usage", method: "GET" }, extractor: function() { return {}; } })'
+        with self.assertRaises(QuotaScriptError):
+            self.runner.build_request(http_no_base, {})
+
+        https_no_base = '({ request: { url: "https://example.com/usage", method: "GET" }, extractor: function() { return {}; } })'
+        spec = self.runner.build_request(https_no_base, {})
+        self.assertEqual(spec["url"], "https://example.com/usage")
+
+    def test_ssrf_metadata_and_userinfo_blocked(self) -> None:
+        from backend.quota_models import QuotaError, validate_quota_url
+
+        blocked = [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "https://good.com@evil.com/x",
+            "file:///C:/Windows/win.ini",
+        ]
+        for bad_url in blocked:
+            with self.assertRaises(QuotaError):
+                validate_quota_url(bad_url)
+
+    def test_redirect_security_and_response_size_cap(self) -> None:
+        from backend.quota_models import QuotaError
+        from backend.quota_presets import execute_http_request
+
+        received_on_b: list[dict[str, str]] = []
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                received_on_b.append({k.lower(): v for k, v in self.headers.items()})
+                body = json.dumps({"is_available": True, "balance_infos": [{"currency": "CNY", "total_balance": "9.00"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        srv_b = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+        port_b = srv_b.server_address[1]
+        th_b = threading.Thread(target=srv_b.serve_forever, daemon=True)
+        th_b.start()
+        self.addCleanup(lambda: (srv_b.shutdown(), srv_b.server_close(), th_b.join(timeout=2.0)))
+
+        def router_a(method: str, path: str, headers, body: str):
+            return 200, {"ok": True}
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/redir-file":
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.end_headers()
+                    return
+                if self.path == "/redir-b":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{port_b}/target")
+                    self.end_headers()
+                    return
+                if self.path == "/big":
+                    data = b"x" * 2048
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        srv_a = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        port_a = srv_a.server_address[1]
+        th_a = threading.Thread(target=srv_a.serve_forever, daemon=True)
+        th_a.start()
+        self.addCleanup(lambda: (srv_a.shutdown(), srv_a.server_close(), th_a.join(timeout=2.0)))
+
+        # 1. Redirect to file:// rejected
+        with self.assertRaises(QuotaError):
+            execute_http_request(f"http://127.0.0.1:{port_a}/redir-file")
+
+        # 2. Cross-origin redirect rejected when allowed_origin is pinned (remote_script)
+        with self.assertRaises(QuotaError):
+            execute_http_request(
+                f"http://127.0.0.1:{port_a}/redir-b",
+                allowed_origin=("http", "127.0.0.1", port_a),
+            )
+
+        # 3. Cross-origin redirect without origin pinning succeeds and strips Authorization
+        resp = execute_http_request(
+            f"http://127.0.0.1:{port_a}/redir-b",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.assertEqual(resp["status"], 200)
+        self.assertEqual(len(received_on_b), 1)
+        self.assertNotIn("authorization", received_on_b[0])
+
+        # 4. Response exceeding max_response_bytes raises QuotaError
+        with self.assertRaises(QuotaError) as ctx:
+            execute_http_request(f"http://127.0.0.1:{port_a}/big", max_response_bytes=512)
+        self.assertIn("size", str(ctx.exception).lower())
+
+    def test_overlapping_async_refreshes_keep_busy_until_last_finishes(self) -> None:
+        gate_a = threading.Event()
+        gate_b = threading.Event()
+        started_a = threading.Event()
+        started_b = threading.Event()
+        busy_events: list[tuple[bool, list[str]]] = []
+
+        def fake_query(cfg):
+            pid = cfg["id"]
+            if pid == "pa":
+                started_a.set()
+                gate_a.wait(timeout=3.0)
+            else:
+                started_b.set()
+                gate_b.wait(timeout=3.0)
+            return normalize_quota_result(
+                {"isValid": True, "remaining": 5, "total": 10},
+                provider_id=pid,
+                name=pid,
+                source_type="local_cli",
+            )
+
+        service = QuotaService(
+            providers=[
+                {"id": "pa", "name": "A", "enabled": True, "sourceType": "local_cli"},
+                {"id": "pb", "name": "B", "enabled": True, "sourceType": "local_cli"},
+            ],
+            credential_store=InMemoryCredentialStore(),
+        )
+        service.query_provider = fake_query  # type: ignore[method-assign]
+        service.subscribe_busy(lambda ev: busy_events.append((bool(ev["busy"]), list(ev["providerIds"]))))
+
+        service.refresh_provider_async("pa")
+        self.assertTrue(started_a.wait(timeout=2.0))
+        service.refresh_provider_async("pb")
+        self.assertTrue(started_b.wait(timeout=2.0))
+
+        # Finish A while B is still blocked -> busy must remain True.
+        gate_a.set()
+        time.sleep(0.15)
+        self.assertTrue(busy_events[-1][0], f"Expected busy=True while pb still running, got {busy_events}")
+        self.assertIn("pb", busy_events[-1][1])
+
+        # Finish B -> busy must transition to False.
+        gate_b.set()
+        time.sleep(0.15)
+        self.assertFalse(busy_events[-1][0], f"Expected busy=False after all finished, got {busy_events}")
+        self.assertEqual(busy_events[-1][1], [])

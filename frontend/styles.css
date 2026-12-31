@@ -178,8 +178,8 @@ html.app-hidden *::after {
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: transparent;
   box-shadow:
-    0 18px 42px -14px rgba(0, 0, 0, 0.72),
-    0 0 34px -8px rgba(var(--accent-1-rgb), 0.35),
+    0 8px 18px -6px rgba(0, 0, 0, 0.58),
+    0 0 18px -4px rgba(var(--accent-1-rgb), 0.30),
     inset 0 1px 1.2px rgba(255, 255, 255, 0.58),
     inset 0 -1px 1.4px rgba(255, 255, 255, 0.18),
     inset 0 0 22px rgba(var(--accent-2-rgb), 0.16);
@@ -206,8 +206,8 @@ body.theme-light .liquid-cloud {
   border-color: rgba(255, 255, 255, 0.42);
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.55);
   box-shadow:
-    0 16px 38px -14px rgba(15, 23, 42, 0.30),
-    0 0 30px -8px rgba(var(--accent-1-rgb), 0.28),
+    0 8px 18px -6px rgba(15, 23, 42, 0.24),
+    0 0 16px -4px rgba(var(--accent-1-rgb), 0.24),
     inset 0 1.2px 1.2px rgba(255, 255, 255, 0.72),
     inset 0 -1px 1.2px rgba(var(--accent-2-rgb), 0.18);
 }
@@ -1446,6 +1446,27 @@ body.theme-light .ring-wrap.is-low .ring-core > span,
   font-size: 12px;
   line-height: 1.35;
 }
+.quota-detail-card.is-detail-morphing {
+  height: var(--detail-h, auto);
+  overflow: hidden;
+  transition:
+    height var(--morph-duration) var(--ease-liquid),
+    opacity 420ms var(--ease-liquid),
+    padding-top var(--morph-duration) var(--ease-liquid),
+    padding-bottom var(--morph-duration) var(--ease-liquid),
+    margin-top var(--morph-duration) var(--ease-liquid),
+    border-color 360ms ease,
+    transform var(--morph-duration) var(--ease-liquid);
+}
+.quota-detail-card.is-detail-collapsed {
+  height: 0 !important;
+  opacity: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: -10px;
+  border-color: transparent;
+  transform: translateY(-6px) scale(0.98);
+}
 body.theme-light .quota-detail-card,
 :root[data-theme="light"] .quota-detail-card {
   background: linear-gradient(155deg,
@@ -1592,6 +1613,7 @@ body.theme-light .detail-group + .detail-group,
 @media (prefers-reduced-motion: reduce) {
   .liquid-cloud.is-morphing { transition: none !important; }
   .lyrics-panel.is-lyrics-morphing { transition: none !important; }
+  .quota-detail-card.is-detail-morphing { transition: none !important; }
   .view.view-morph-in { animation: none !important; }
   .liquid-cloud.is-dynamic .ring-wrap::before,
   .liquid-cloud.is-dynamic .ring-glint,

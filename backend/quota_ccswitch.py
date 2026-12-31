@@ -52,7 +52,7 @@ def read_ccswitch_quotas(db_path: str | os.PathLike[str] | None = None) -> list[
         raise QuotaError(f"未找到 CC Switch 数据库：{path}")
 
     try:
-        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3.0)
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=3.0)
     except sqlite3.Error as exc:
         raise QuotaError(f"无法打开 CC Switch 数据库：{exc}") from exc
 

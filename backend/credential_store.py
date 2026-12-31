@@ -9,9 +9,12 @@ from abc import ABC, abstractmethod
 import ctypes
 from ctypes import wintypes
 import json
+import logging
 import sys
 import threading
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 SERVICE_NAME = "LuminaFlux"
 
@@ -243,7 +246,8 @@ class WindowsCredentialStore(CredentialStore):
         if sys.platform == "win32":
             try:
                 self._win32 = _Win32CredentialBackend(service_name=service_name)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Win32 credential backend unavailable: %s", exc)
                 self._win32 = None
 
     @property
@@ -260,9 +264,10 @@ class WindowsCredentialStore(CredentialStore):
         if self._keyring is not None:
             try:
                 return self._keyring.get_password(self._service_name, key)
-            except Exception:
+            except Exception as exc:
                 if self._win32 is None:
                     raise
+                logger.debug("keyring get_password failed for %s, falling back to win32: %s", key, exc)
         if self._win32 is not None:
             return self._win32.get_secret(key)
         return None
@@ -274,9 +279,10 @@ class WindowsCredentialStore(CredentialStore):
             try:
                 self._keyring.set_password(self._service_name, key, str(value))
                 return
-            except Exception:
+            except Exception as exc:
                 if self._win32 is None:
                     raise
+                logger.debug("keyring set_password failed for %s, falling back to win32: %s", key, exc)
         if self._win32 is not None:
             self._win32.set_secret(key, str(value))
             return
@@ -295,6 +301,8 @@ class WindowsCredentialStore(CredentialStore):
                 ):
                     return
                 if self._win32 is None:
+                    logger.debug("keyring delete_password failed for %s: %s", key, exc)
                     return
+                logger.debug("keyring delete_password failed for %s, falling back to win32: %s", key, exc)
         if self._win32 is not None:
             self._win32.delete_secret(key)

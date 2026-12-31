@@ -1,6 +1,8 @@
 """Unified Agent quota query engine and background scheduler service."""
 from __future__ import annotations
 
+from collections import Counter
+import logging
 import threading
 import time
 from typing import Any, Callable
@@ -13,7 +15,10 @@ from backend.quota_models import (
     QuotaError,
     make_error_quota_result,
     normalize_quota_result,
+    parse_url_origin,
 )
+
+logger = logging.getLogger(__name__)
 from backend.quota_presets import (
     HttpExecutor,
     execute_http_request,
@@ -50,6 +55,8 @@ class QuotaService:
         self._last_fetched: dict[str, float] = {}
         self._observers: list[Callable[[list[dict[str, Any]]], Any]] = []
         self._busy_observers: list[Callable[[dict[str, Any]], Any]] = []
+        self._in_flight_counts: Counter[str] = Counter()
+        self._refresh_semaphore = threading.Semaphore(4)
         self._credential_store = credential_store or WindowsCredentialStore()
         self._on_quotas_updated = on_quotas_updated
         self._js_runner = js_runner or QuotaJSRunner()
@@ -196,8 +203,8 @@ class QuotaService:
             try:
                 stored = self._credential_store.get_credentials(cred_key)
                 resolved.update(stored)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to read credentials for key %s: %s", cred_key, exc)
 
         # Support inline test credentials when testing an unsaved provider config.
         inline_dict = provider_cfg.get("credentials")
@@ -259,14 +266,30 @@ class QuotaService:
                     if v is not None:
                         variables.setdefault(str(k), str(v))
 
-            req_spec = self._js_runner.build_request(script, variables, timeout=min(5.0, effective_timeout))
-            http_resp = self._http_executor(
-                req_spec["url"],
-                method=req_spec.get("method", "GET"),
-                headers=req_spec.get("headers"),
-                body=req_spec.get("body"),
-                timeout=effective_timeout,
+            req_spec = self._js_runner.build_request(
+                script,
+                variables,
+                timeout=min(5.0, effective_timeout),
+                allowed_base_url=variables["baseUrl"],
             )
+            allowed_origin = parse_url_origin(req_spec["url"])
+            if self._http_executor is execute_http_request:
+                http_resp = self._http_executor(
+                    req_spec["url"],
+                    method=req_spec.get("method", "GET"),
+                    headers=req_spec.get("headers"),
+                    body=req_spec.get("body"),
+                    timeout=effective_timeout,
+                    allowed_origin=allowed_origin,
+                )
+            else:
+                http_resp = self._http_executor(
+                    req_spec["url"],
+                    method=req_spec.get("method", "GET"),
+                    headers=req_spec.get("headers"),
+                    body=req_spec.get("body"),
+                    timeout=effective_timeout,
+                )
             response_input = http_resp.get("bodyJson")
             if response_input is None:
                 response_input = http_resp.get("bodyText", "")
@@ -383,35 +406,53 @@ class QuotaService:
             except Exception:
                 pass
 
+    def _begin_busy(self, provider_ids: list[str]) -> None:
+        with self._lock:
+            for pid in provider_ids:
+                self._in_flight_counts[str(pid)] += 1
+            active = sorted(self._in_flight_counts.keys())
+        self._notify_busy(True, active)
+
+    def _end_busy(self, provider_ids: list[str]) -> None:
+        with self._lock:
+            for pid in provider_ids:
+                key = str(pid)
+                self._in_flight_counts[key] -= 1
+                if self._in_flight_counts[key] <= 0:
+                    self._in_flight_counts.pop(key, None)
+            remaining = sorted(self._in_flight_counts.keys())
+        self._notify_busy(bool(remaining), remaining)
+
     def _refresh_subset_async(self, provider_ids: list[str]) -> None:
         ids = [str(pid) for pid in provider_ids if pid]
         if not ids:
             return
 
         def _worker() -> None:
-            self._notify_busy(True, ids)
+            self._begin_busy(ids)
             try:
-                for pid in ids:
-                    with self._lock:
-                        target = next(
-                            (dict(p) for p in self._providers if str(p.get("id")) == pid and p.get("enabled", True)),
-                            None,
-                        )
-                    if target is None:
-                        continue
-                    result = self.query_provider(target)
-                    fetched_at = time.monotonic()
-                    with self._lock:
-                        still_enabled = any(
-                            str(p.get("id")) == pid and p.get("enabled", True)
-                            for p in self._providers
-                        )
-                        if still_enabled:
-                            self._results[pid] = result
-                            self._last_fetched[pid] = fetched_at
-                    self._emit_updated()
+                with self._refresh_semaphore:
+                    for pid in ids:
+                        with self._lock:
+                            target = next(
+                                (dict(p) for p in self._providers if str(p.get("id")) == pid and p.get("enabled", True)),
+                                None,
+                            )
+                        if target is None:
+                            continue
+                        result = self.query_provider(target)
+                        fetched_at = time.monotonic()
+                        with self._lock:
+                            still_enabled = any(
+                                str(p.get("id")) == pid and p.get("enabled", True)
+                                for p in self._providers
+                            )
+                            if still_enabled:
+                                self._results[pid] = result
+                                self._last_fetched[pid] = fetched_at
+                        self._emit_updated()
             finally:
-                self._notify_busy(False, [])
+                self._end_busy(ids)
 
         threading.Thread(target=_worker, name="QuotaAutoRefresh", daemon=True).start()
 
@@ -424,7 +465,7 @@ class QuotaService:
             target = next((dict(p) for p in self._providers if str(p.get("id")) == pid), None)
         if target is None:
             return None
-        self._notify_busy(True, [pid])
+        self._begin_busy([pid])
         try:
             result = self.query_provider(target)
             now = time.monotonic()
@@ -435,7 +476,7 @@ class QuotaService:
             self._emit_updated()
             return result
         finally:
-            self._notify_busy(False, [])
+            self._end_busy([pid])
 
     def refresh_all(self, force: bool = False) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -457,7 +498,7 @@ class QuotaService:
             return self.get_latest_quotas()
 
         due_ids = [str(p.get("id")) for p in due]
-        self._notify_busy(True, due_ids)
+        self._begin_busy(due_ids)
         try:
             for p in due:
                 result = self.query_provider(p)
@@ -474,7 +515,7 @@ class QuotaService:
             self._emit_updated()
             return self.get_latest_quotas()
         finally:
-            self._notify_busy(False, [])
+            self._end_busy(due_ids)
 
     def pause(self) -> None:
         with self._lock:

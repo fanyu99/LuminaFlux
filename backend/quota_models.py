@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+import ipaddress
 import math
+import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 STANDARD_FIELDS: tuple[str, ...] = (
     "id",
@@ -32,6 +35,140 @@ class QuotaScriptError(QuotaError):
 
 class QuotaConfigError(QuotaError):
     """Raised when a quota provider configuration is invalid."""
+
+
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "metadata.azure.internal",
+    "metadata.tencentyun.com",
+})
+_BLOCKED_METADATA_IPS = frozenset({
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("100.100.100.200"),
+})
+
+
+def parse_url_origin(url: str, *, error_cls: type[Exception] = QuotaError) -> tuple[str, str, int]:
+    """Parse an HTTP(S) URL and return its normalized `(scheme, hostname, port)` origin.
+
+    Rejects non-HTTP(S) schemes, whitespace/control chars, missing hostnames, and
+    embedded userinfo (`https://good.com@evil.com`) to prevent parser-confusion SSRF.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        raise error_cls("URL is required.")
+    if any(ord(c) < 32 or c.isspace() for c in raw):
+        raise error_cls("URL must not contain control characters or whitespace.")
+
+    parsed = urlsplit(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise error_cls(f"URL must use http:// or https:// (got: {raw!r})")
+    if parsed.username is not None or parsed.password is not None:
+        raise error_cls("URL must not contain embedded userinfo credentials.")
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise error_cls(f"URL must include a valid hostname (got: {raw!r})")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise error_cls(f"URL has an invalid port (got: {raw!r})") from exc
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, hostname, int(port))
+
+
+def _is_metadata_or_unsafe_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj in _BLOCKED_METADATA_IPS
+        or ip_obj.is_link_local
+        or ip_obj.is_unspecified
+        or ip_obj.is_multicast
+    )
+
+
+def _is_private_or_unsafe_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj in _BLOCKED_METADATA_IPS
+        or ip_obj.is_loopback
+        or ip_obj.is_private
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or ip_obj.is_multicast
+    )
+
+
+def is_blocked_metadata_host(hostname: str) -> bool:
+    """Return True if `hostname` targets a known cloud metadata endpoint or link-local IP."""
+    h = str(hostname or "").strip().lower().rstrip(".")
+    if not h:
+        return False
+    if h in _BLOCKED_METADATA_HOSTS:
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return _is_metadata_or_unsafe_ip(ip_obj)
+
+
+def is_private_or_loopback_host(hostname: str, *, resolve_dns: bool = False) -> bool:
+    """Return True if `hostname` is localhost, a private/loopback IP, or resolves to one."""
+    h = str(hostname or "").strip().lower().rstrip(".")
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(h)
+        return _is_private_or_unsafe_ip(ip_obj)
+    except ValueError:
+        pass
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(h, None)
+        except OSError:
+            return False
+        for info in infos:
+            addr = info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if _is_private_or_unsafe_ip(ip_obj):
+                return True
+    return False
+
+
+def validate_quota_url(
+    url: str,
+    *,
+    require_https: bool = False,
+    allowed_origin: tuple[str, str, int] | None = None,
+    block_private: bool = False,
+    resolve_dns: bool = False,
+    error_cls: type[Exception] = QuotaError,
+) -> tuple[str, str, int]:
+    """Validate a quota query URL and return its normalized origin `(scheme, host, port)`."""
+    origin = parse_url_origin(url, error_cls=error_cls)
+    scheme, hostname, port = origin
+    if require_https and scheme != "https":
+        raise error_cls(f"URL must use https:// (got: {scheme}://{hostname})")
+    if is_blocked_metadata_host(hostname):
+        raise error_cls(f"Blocked metadata/link-local host: {hostname}")
+    if block_private and is_private_or_loopback_host(hostname, resolve_dns=resolve_dns):
+        raise error_cls(f"Blocked private/loopback redirect target: {hostname}")
+    if allowed_origin is not None and origin != allowed_origin:
+        raise error_cls(
+            f"URL origin {scheme}://{hostname}:{port} does not match allowed baseUrl origin "
+            f"{allowed_origin[0]}://{allowed_origin[1]}:{allowed_origin[2]}"
+        )
+    return origin
 
 
 def now_iso_local() -> str:

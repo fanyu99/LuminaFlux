@@ -735,6 +735,13 @@ class FluidCloudApp:
         }
 
     def reset_all_config(self) -> dict[str, Any]:
+        for item in self.config.get("quotas", []):
+            cred_key = str(item.get("credentialKey") or "").strip() if isinstance(item, dict) else ""
+            if cred_key:
+                try:
+                    self.credential_store.delete_secret(cred_key)
+                except Exception:
+                    pass
         self.config = reset_config()
         self.quota_service.set_providers(self.config.get("quotas", []))
         self.update_backdrop()
