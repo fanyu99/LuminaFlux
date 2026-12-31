@@ -456,23 +456,28 @@ class CompositionBackdrop:
         offset_y: float = 0.0,
         geo_w: float | None = None,
         geo_h: float | None = None,
+        wait: bool = False,
     ) -> None:
         if not hwnd or not self._init_ok or self._disposed:
             return
-        self._post(
-            "geom",
-            (
-                int(hwnd),
-                float(width),
-                float(height),
-                float(radius),
-                float(offset_x),
-                float(offset_y),
-                float(geo_w) if geo_w is not None else None,
-                float(geo_h) if geo_h is not None else None,
-            ),
-            wait=False,
-        )
+        try:
+            self._post(
+                "geom",
+                (
+                    int(hwnd),
+                    float(width),
+                    float(height),
+                    float(radius),
+                    float(offset_x),
+                    float(offset_y),
+                    float(geo_w) if geo_w is not None else None,
+                    float(geo_h) if geo_h is not None else None,
+                ),
+                wait=bool(wait),
+                timeout=0.5,
+            )
+        except Exception:
+            pass
 
     def update_clip_rect(
         self,
@@ -684,10 +689,10 @@ class CompositionBackdrop:
         gw = w if geo_w is None else max(4.0, float(geo_w))
         gh = h if geo_h is None else max(4.0, float(geo_h))
         r = max(0.0, min(float(radius), gw * 0.5, gh * 0.5))
-        _vcall(entry.vis, 36, ctypes.c_long, [_Vector2], _Vector2(w, h))
         _vcall(entry.geo, 9, ctypes.c_long, [_Vector2], _Vector2(float(offset_x), float(offset_y)))
         _vcall(entry.geo, 11, ctypes.c_long, [_Vector2], _Vector2(gw, gh))
         _vcall(entry.geo, 7, ctypes.c_long, [_Vector2], _Vector2(r, r))
+        _vcall(entry.vis, 36, ctypes.c_long, [_Vector2], _Vector2(w, h))
 
     def _cmd_detach(self, hwnd: int) -> None:
         entry = self._targets.pop(hwnd, None)

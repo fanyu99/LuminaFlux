@@ -172,6 +172,19 @@ class ClickThroughTests(unittest.TestCase):
             self.assertEqual(style_box["val"], wc_mod.WS_EX_TOOLWINDOW)
             mock_reapply.assert_called_once_with(hwnd)
 
+    def test_get_window_long_failure_aborts_without_modifying_style(self) -> None:
+        hwnd = 424243
+        with (
+            patch.object(wc_mod.user32, "IsWindow", return_value=True),
+            patch.object(wc_mod.kernel32, "SetLastError"),
+            patch.object(wc_mod.kernel32, "GetLastError", return_value=1400),
+            patch.object(wc_mod.user32, "GetWindowLongW", return_value=0),
+            patch.object(wc_mod.user32, "SetWindowLongW") as mock_set,
+        ):
+            self.assertFalse(wc_mod.set_window_click_through(hwnd, True))
+            mock_set.assert_not_called()
+            self.assertNotIn(hwnd, wc_mod._click_through_hwnds)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

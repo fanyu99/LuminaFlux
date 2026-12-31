@@ -219,6 +219,7 @@ class FluidCloudApp:
         self._boot_settle_started: bool = False
         self._current_island_mode: str = "pill"
         self._pre_game_mode: str = "pill"
+        self._game_mode_lock = threading.Lock()
         self._game_mode_status: dict[str, Any] = {
             "active": False,
             "manual": False,
@@ -582,28 +583,29 @@ class FluidCloudApp:
                 pass
 
     def _on_game_mode_change(self, status: dict[str, Any]) -> None:
-        prev_active = bool(self._game_mode_status.get("active", False))
-        active = bool(status.get("active", False))
-        self._game_mode_status = dict(status)
+        with self._game_mode_lock:
+            prev_active = bool(self._game_mode_status.get("active", False))
+            active = bool(status.get("active", False))
+            self._game_mode_status = dict(status)
 
-        gm_cfg = self.config.get("gameMode") if isinstance(self.config.get("gameMode"), dict) else {}
-        click_through = active and bool(gm_cfg.get("clickThrough", True))
-        if self.hwnd:
-            set_window_click_through(self.hwnd, click_through)
-        self.smtc.set_low_power_mode(active)
+            gm_cfg = self.config.get("gameMode") if isinstance(self.config.get("gameMode"), dict) else {}
+            click_through = active and bool(gm_cfg.get("clickThrough", True))
+            if self.hwnd:
+                set_window_click_through(self.hwnd, click_through)
+            self.smtc.set_low_power_mode(active)
 
-        target_mode = self._current_island_mode
-        if active and not prev_active:
-            self._pre_game_mode = self._current_island_mode or "pill"
-            target_mode = "bubble"
-        elif not active and prev_active:
-            target_mode = self._pre_game_mode or "pill"
+            target_mode = self._current_island_mode
+            if active and not prev_active:
+                self._pre_game_mode = self._current_island_mode or "pill"
+                target_mode = "bubble"
+            elif not active and prev_active:
+                target_mode = self._pre_game_mode or "pill"
 
-        payload = {
-            **status,
-            "clickThrough": click_through,
-            "targetMode": target_mode,
-        }
+            payload = {
+                **status,
+                "clickThrough": click_through,
+                "targetMode": target_mode,
+            }
         self._push_js("__onGameMode", payload)
         self._push_settings_js("__onGameMode", payload)
 
@@ -846,8 +848,9 @@ class FluidCloudApp:
             )
         if isinstance(partial, dict) and "gameMode" in partial:
             gm_cfg = self.config.get("gameMode") if isinstance(self.config.get("gameMode"), dict) else {}
-            if self._game_mode_status.get("active") and self.hwnd:
-                set_window_click_through(self.hwnd, bool(gm_cfg.get("clickThrough", True)))
+            with self._game_mode_lock:
+                if self._game_mode_status.get("active") and self.hwnd:
+                    set_window_click_through(self.hwnd, bool(gm_cfg.get("clickThrough", True)))
             self.game_mode.refresh_config()
         self._broadcast_config_sync()
         return self.config
@@ -963,9 +966,10 @@ class FluidCloudApp:
         return {"x": x, "y": y, "w": w, "h": h}
 
     def set_island_mode_state(self, mode: str) -> str:
-        if mode in ("pill", "expanded", "bubble"):
-            self._current_island_mode = mode
-        return self._current_island_mode
+        with self._game_mode_lock:
+            if mode in ("pill", "expanded", "bubble"):
+                self._current_island_mode = mode
+            return self._current_island_mode
 
     def snap_to_edge(self, edge: str, x: float | None = None, y: float | None = None) -> dict[str, Any]:
         valid = edge if edge in ("left", "right", "top", "bottom") else "right"

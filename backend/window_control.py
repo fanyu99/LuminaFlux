@@ -88,6 +88,10 @@ user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
 shell32.SHQueryUserNotificationState.restype = ctypes.c_long
+kernel32.SetLastError.argtypes = [wintypes.DWORD]
+kernel32.SetLastError.restype = None
+kernel32.GetLastError.argtypes = []
+kernel32.GetLastError.restype = wintypes.DWORD
 
 dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
@@ -145,6 +149,7 @@ SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+SWP_NOCOPYBITS = 0x0100
 
 TPM_LEFTALIGN = 0x0000
 TPM_RIGHTBUTTON = 0x0002
@@ -158,6 +163,7 @@ SW_SHOW = 5
 SW_MINIMIZE = 6
 SW_RESTORE = 9
 
+DWMWA_TRANSITIONS_FORCEDISABLED = 3
 DWMWA_USE_HOSTBACKDROPBRUSH = 17
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
@@ -419,6 +425,10 @@ def force_black_backdrop(hwnd: int) -> None:
     """
     if not hwnd:
         return
+    h = int(hwnd)
+    added_guard = h not in _enforcing_hwnds
+    if added_guard:
+        _enforcing_hwnds.add(h)
     GWL_STYLE = -16
     WS_CLIPCHILDREN = 0x02000000
     old_style = None
@@ -448,6 +458,8 @@ def force_black_backdrop(hwnd: int) -> None:
                 user32.SetWindowLongW(hwnd, GWL_STYLE, old_style)
         except Exception:
             pass
+        if added_guard:
+            _enforcing_hwnds.discard(h)
 
 def enforce_transparent_dwm_attributes(hwnd: int) -> None:
     """Enforce transparent glass DWM invariants and disable Mica system backdrop."""
@@ -480,6 +492,12 @@ def enforce_transparent_dwm_attributes(hwnd: int) -> None:
             pass
 
         _disable_system_backdrop(h)
+
+        try:
+            val_trans = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ctypes.byref(val_trans), 4)
+        except Exception:
+            pass
 
         try:
             val_hb = ctypes.c_int(1)
@@ -745,14 +763,19 @@ def set_window_click_through(hwnd: int, enabled: bool) -> bool:
     if not hwnd:
         return False
     h = int(hwnd)
-    if enabled:
-        _click_through_hwnds.add(h)
-    else:
-        _click_through_hwnds.discard(h)
     if not user32.IsWindow(h):
+        if not enabled:
+            _click_through_hwnds.discard(h)
         return False
     try:
+        kernel32.SetLastError(0)
         ex_style = int(user32.GetWindowLongW(h, GWL_EXSTYLE))
+        if ex_style == 0 and int(kernel32.GetLastError()) != 0:
+            return False
+        if enabled:
+            _click_through_hwnds.add(h)
+        else:
+            _click_through_hwnds.discard(h)
         if enabled:
             if h not in _had_layered_before_click_through:
                 _had_layered_before_click_through[h] = bool(ex_style & WS_EX_LAYERED)
@@ -943,7 +966,7 @@ def move_and_resize_window(
             int(round(y)),
             max(40, int(round(width))),
             max(40, int(round(height))),
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
         )
         if radius_px is not None:
             _last_radius_px[hwnd] = int(radius_px)
@@ -980,12 +1003,10 @@ def move_and_resize_window(
                     offset_y=offset_y,
                     geo_w=geo_w,
                     geo_h=geo_h,
+                    wait=True,
                 )
         elif radius_px is not None and not _IS_WIN11:
             apply_rounded_region(hwnd, radius_px=int(radius_px), pad_px=eff_pad)
-        force_black_backdrop(hwnd)
-        # Force clean redraw so no stale frame lingers when resizing
-        user32.RedrawWindow(hwnd, None, None, 0x0085)  # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN
     except Exception:
         pass
 

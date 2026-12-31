@@ -212,6 +212,7 @@
 
     // Morph state
     isMorphing: false,
+    morphResizing: false,
     morphToken: 0,
     morphSettleTimer: null,
     morphTargetRect: null,
@@ -220,6 +221,7 @@
 
   const liquid = new window.LiquidGL(els.canvas, els.shell);
   liquid.onShellRect = (x, y, w, h, r) => {
+    if (state.morphResizing) return;
     const a = api();
     if (a && a.update_backdrop_clip) {
       const radius = typeof r === "number" && isFinite(r) ? r : currentRadius();
@@ -821,6 +823,7 @@
       state.morphSettleTimer = null;
     }
     state.isMorphing = false;
+    state.morphResizing = false;
     els.shell.classList.remove("is-morphing", "is-morph-init");
     if (els.lyricsPanel) {
       els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
@@ -834,7 +837,7 @@
     }
   }
 
-  function animateLyricsPanelToggle(show) {
+  async function animateLyricsPanelToggle(show) {
     if (state.mode !== "expanded" || isReducedMotionActive()) {
       cancelActiveMorph(false);
       els.lyricsPanel.classList.toggle("hidden", !show);
@@ -903,23 +906,28 @@
     const clipY = (fromWinRect.y - envWinRect.y) + PAD;
     const initClip = [clipX, clipY, fromShellW, fromShellH];
 
-    // 5. Resize native window once to envelope with atomic clip
-    state.winRect = { ...envWinRect };
-    state.morphTargetRect = { ...toWinRect };
-    state.morphTargetRadius = toR;
-    state.isMorphing = true;
-    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
-
-    // 6. Keep lyrics panel visible during both expand and collapse animations
+    // 5. Keep lyrics panel visible during both expand and collapse animations & apply `from` inline styles
     els.lyricsPanel.classList.remove("hidden");
     els.lyricsPanel.classList.toggle("is-lyrics-collapsed", show);
-
-    // 7. Apply `from` inline styles, force reflow, then enable morph transitions
     els.shell.style.width = `${fromShellW}px`;
     els.shell.style.height = `${fromShellH}px`;
     els.shell.style.borderRadius = `${fromRadius}px`;
     els.shell.style.left = `${fromLeft}px`;
     els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+
+    // 6. Synchronously resize native window to envelope with atomic clip before animating
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+    if (token !== state.morphToken) return;
+    state.morphResizing = false;
+    liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+    // 7. Enable morph transitions
     void els.shell.offsetWidth;
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
@@ -948,15 +956,24 @@
     state.morphSettleTimer = setTimeout(async () => {
       if (token !== state.morphToken) return;
       state.morphSettleTimer = null;
+      state.morphResizing = true;
+      if (toLeft !== 0 || toTop !== 0) {
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        els.shell.style.left = "";
+        els.shell.style.top = "";
+      }
       state.winRect = { ...toWinRect };
       await queueWindowBounds(toWinRect, toR);
       if (token !== state.morphToken) return;
+      state.morphResizing = false;
       state.isMorphing = false;
       els.shell.classList.add("is-morph-init");
       els.shell.classList.remove("is-morphing");
       els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
       els.lyricsPanel.classList.toggle("hidden", !show);
       clearMorphInlineStyles();
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
       requestAnimationFrame(() => {
         if (token !== state.morphToken) return;
         els.shell.classList.remove("is-morph-init");
@@ -1023,7 +1040,7 @@
     });
   }
 
-  function setMode(nextMode, impulse = true) {
+  async function setMode(nextMode, impulse = true) {
     if (nextMode !== "pill" && nextMode !== "expanded" && nextMode !== "bubble") return;
     clearTimeout(state.hoverExpandTimer);
     clearTimeout(state.idleCollapseTimer);
@@ -1099,7 +1116,9 @@
     els.cardView.classList.toggle("hidden", nextMode !== "expanded");
     els.bubbleView.classList.toggle("hidden", nextMode !== "bubble");
     liquid.setParams({ mode: nextMode });
-    liquid.setPaused(nextMode === "bubble");
+    // Keep LiquidGL running while morphing into bubble so onShellRect tracks the shrinking clip;
+    // pause it only after the morph settles.
+    liquid.setPaused(false);
 
     if (nextMode !== "expanded") {
       state.sourceOpen = false;
@@ -1137,19 +1156,25 @@
     const clipY = (fromWinRect.y - envWinRect.y) + PAD;
     const initClip = [clipX, clipY, fromShellW, fromShellH];
 
-    // 7. Resize native window once to envelope with atomic initial clip
-    state.winRect = { ...envWinRect };
-    state.morphTargetRect = { ...toWinRect };
-    state.morphTargetRadius = toR;
-    state.isMorphing = true;
-    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
-
-    // 8. Apply `from` inline styles while transition disabled, force reflow, then enable morphing
+    // 7. Apply `from` inline styles while transition disabled, then synchronously resize native window to envelope
     els.shell.style.width = `${fromShellW}px`;
     els.shell.style.height = `${fromShellH}px`;
     els.shell.style.borderRadius = `${fromRadius}px`;
     els.shell.style.left = `${fromLeft}px`;
     els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+    if (token !== state.morphToken) return;
+    state.morphResizing = false;
+    liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+    // 8. Enable morphing
     void els.shell.offsetWidth;
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
@@ -1179,14 +1204,26 @@
     state.morphSettleTimer = setTimeout(async () => {
       if (token !== state.morphToken) return;
       state.morphSettleTimer = null;
+      state.morphResizing = true;
+      if (toLeft !== 0 || toTop !== 0) {
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        els.shell.style.left = "";
+        els.shell.style.top = "";
+      }
       state.winRect = { ...toWinRect };
       await queueWindowBounds(toWinRect, toR);
       if (token !== state.morphToken) return;
+      state.morphResizing = false;
       state.isMorphing = false;
       els.shell.classList.add("is-morph-init");
       els.shell.classList.remove("is-morphing");
       clearViewMorphClasses();
       clearMorphInlineStyles();
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+      if (state.mode === "bubble") {
+        liquid.setPaused(true);
+      }
       requestAnimationFrame(() => {
         if (token !== state.morphToken) return;
         els.shell.classList.remove("is-morph-init");
@@ -1946,9 +1983,10 @@
     } else {
       applyConfigToUI();
     }
-    setMode("pill", false);
     if (state.bootstrapGameMode && state.bootstrapGameMode.active) {
       applyGameModeState({ ...state.bootstrapGameMode });
+    } else {
+      setMode("pill", false);
     }
     syncVisibility();
     // Safety sync in case any SMTC push is missed

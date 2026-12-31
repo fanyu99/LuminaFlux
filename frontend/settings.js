@@ -1139,12 +1139,18 @@ function addProcessEntry(inputId, listId, fieldKey) {
 
 $("chkGameModeManual").addEventListener("change", async () => {
   const on = $("chkGameModeManual").checked;
+  const prevStatus = { ...state.gameModeStatus };
   const a = api();
   if (a && a.set_game_mode) {
     try {
       const res = await a.set_game_mode(on);
       if (res) state.gameModeStatus = res;
-    } catch {}
+    } catch {
+      state.gameModeStatus = prevStatus;
+      renderGameModeStatus();
+      announce("切换游戏模式失败，请重试");
+      return;
+    }
   } else {
     state.gameModeStatus = { active: on, manual: on, reason: on ? "manual" : "", processName: "" };
   }
