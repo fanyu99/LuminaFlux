@@ -45,7 +45,95 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "posX": None,             # None = top-center of primary work area
     "posY": 10,
     "preferredAppId": None,   # None = auto-follow playing session
+    "quotas": [],             # non-sensitive Agent quota provider metadata
 }
+
+_QUOTA_SECRET_KEYS = frozenset({
+    "apiKey",
+    "accessToken",
+    "cookie",
+    "token",
+    "secret",
+    "password",
+    "credentials",
+})
+_QUOTA_SOURCE_TYPES = frozenset({
+    "remote_template",
+    "remote_script",
+    "local_parser",
+    "local_script",
+    "local_cli",
+})
+
+
+def _clamp_int(val: Any, low: int, high: int, default: int) -> int:
+    try:
+        n = int(round(float(val)))
+    except Exception:
+        return default
+    return max(low, min(high, n))
+
+
+def _normalize_quota_provider(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    provider_id = str(item.get("id") or "").strip()
+    if not provider_id:
+        return None
+
+    source_type = str(item.get("sourceType") or "remote_template").strip().lower()
+    if source_type not in _QUOTA_SOURCE_TYPES:
+        source_type = "remote_template"
+
+    command = item.get("command")
+    if isinstance(command, list):
+        norm_command: Any = [str(part) for part in command if str(part)]
+    elif isinstance(command, str):
+        norm_command = command.strip()
+    else:
+        norm_command = ""
+
+    extra_cfg = item.get("extraConfig")
+    norm_extra: dict[str, Any] = {}
+    if isinstance(extra_cfg, dict):
+        for k, v in extra_cfg.items():
+            if str(k) not in _QUOTA_SECRET_KEYS:
+                norm_extra[str(k)] = v
+
+    return {
+        "id": provider_id,
+        "name": str(item.get("name") or provider_id).strip(),
+        "enabled": bool(item.get("enabled", True)),
+        "sourceType": source_type,
+        "template": str(item.get("template") or "").strip(),
+        "baseUrl": str(item.get("baseUrl") or "").strip(),
+        "credentialKey": str(item.get("credentialKey") or "").strip(),
+        "intervalMinutes": _clamp_int(item.get("intervalMinutes"), 0, 1440, 0),
+        "lowThresholdPercent": round(_clamp_float(item.get("lowThresholdPercent"), 0.0, 100.0, 10.0), 1),
+        "script": str(item.get("script") or ""),
+        "localParser": str(item.get("localParser") or "").strip(),
+        "dataDir": str(item.get("dataDir") or "").strip(),
+        "command": norm_command,
+        "scriptPath": str(item.get("scriptPath") or "").strip(),
+        "extraConfig": norm_extra,
+    }
+
+
+def _normalize_quotas(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        norm = _normalize_quota_provider(item)
+        if norm is None:
+            continue
+        pid = norm["id"]
+        if pid in seen_ids:
+            continue
+        seen_ids.add(pid)
+        result.append(norm)
+    return result
 
 _BG_MIME_MAP = {
     ".png": "image/png",
@@ -281,6 +369,7 @@ def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
 
     pref = cfg.get("preferredAppId")
     cfg["preferredAppId"] = str(pref) if pref else None
+    cfg["quotas"] = _normalize_quotas(cfg.get("quotas"))
     return cfg
 
 

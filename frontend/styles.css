@@ -25,9 +25,20 @@
   --mood-duration: 0.75s;
   --pad: 20px;
   --float-amp: 7px;
+  /* Quota ring reference tokens */
+  --ink: #ffffff;
+  --muted: rgba(255, 255, 255, 0.84);
+  --text-bed: rgba(14, 9, 20, 0.72);
+  --edge: rgba(255, 255, 255, 0.22);
+  --edge-strong: rgba(255, 255, 255, 0.38);
+  --danger: #ff5c8a;
+  --flow-duration: 12s;
+  --ui: 300ms;
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-body.theme-light {
+body.theme-light,
+:root[data-theme="light"] {
   --glass-tint-rgb: 255, 255, 255;
   --glass-border-rgb: 255, 255, 255;
   --text-main: #090d16;
@@ -37,6 +48,12 @@ body.theme-light {
   --surface-soft: rgba(15, 23, 42, 0.08);
   --surface-hover: rgba(15, 23, 42, 0.16);
   --border-soft: rgba(15, 23, 42, 0.18);
+  --ink: #090d16;
+  --muted: rgba(9, 13, 22, 0.78);
+  --text-bed: rgba(255, 255, 255, 0.80);
+  --edge: rgba(255, 255, 255, 0.86);
+  --edge-strong: rgba(255, 255, 255, 0.96);
+  --danger: #d12352;
 }
 
 * {
@@ -840,6 +857,566 @@ body.theme-light .progress-track { background: rgba(15, 23, 42, 0.16); }
   to { transform: rotate(360deg); }
 }
 
+/* =========================================================================
+   Tab Switchers & Fluorescent Liquid Glass Quota Rings
+   ========================================================================= */
+@keyframes subFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2.5px); }
+}
+
+@keyframes bubblePulse {
+  0% { transform: scale(0.96); opacity: 0.72; }
+  70%, 100% { transform: scale(1.14); opacity: 0; }
+}
+
+@keyframes ringHaloSpin {
+  0% { transform: rotate(0deg) scale(0.96); }
+  50% { transform: rotate(180deg) scale(1.04); }
+  100% { transform: rotate(360deg) scale(0.96); }
+}
+
+@keyframes ringGlintOrbit {
+  to { transform: rotate(1turn); }
+}
+
+@keyframes ringGlowBreath {
+  0%, 100% { opacity: 0.34; }
+  50% { opacity: 0.64; }
+}
+
+@keyframes ringDomeSweep {
+  0%, 68% { opacity: 0; background-position: 120% 0; }
+  84% { opacity: 0.35; }
+  100% { opacity: 0; background-position: -30% 0; }
+}
+
+@keyframes spinSlowBtn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.tab-low-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ff2e6d;
+  box-shadow: 0 0 6px rgba(255, 46, 109, 0.85);
+}
+
+/* Card Tab Bar — translucent liquid glass matching header toolbar buttons */
+.card-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(var(--accent-1-rgb), 0.08) 55%,
+    rgba(var(--theme-base-rgb), 0.18) 100%
+  );
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.34);
+}
+body.theme-light .card-tabs,
+:root[data-theme="light"] .card-tabs {
+  border-color: rgba(255, 255, 255, 0.56);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(var(--accent-1-rgb), 0.10) 100%
+  );
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.65);
+}
+
+.card-tab-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(var(--accent-1-rgb), 0.34) 100%
+  );
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.48),
+    0 4px 12px -4px rgba(var(--accent-1-rgb), 0.36);
+  pointer-events: none;
+  transition:
+    transform 360ms var(--ease-liquid),
+    width 360ms var(--ease-liquid),
+    height 360ms var(--ease-liquid);
+  will-change: transform, width;
+}
+.card-tab-pill.is-instant {
+  transition: none !important;
+}
+body.theme-light .card-tab-pill,
+:root[data-theme="light"] .card-tab-pill {
+  border-color: rgba(255, 255, 255, 0.85);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.48) 0%,
+    rgba(var(--accent-1-rgb), 0.26) 100%
+  );
+}
+
+.card-tab-btn {
+  position: relative;
+  z-index: 1;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 220ms var(--ease-liquid), color 220ms ease, background 220ms ease;
+}
+.card-tab-btn:not(.active):hover {
+  border-color: rgba(255, 255, 255, 0.42);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(var(--accent-1-rgb), 0.10) 100%
+  );
+  color: var(--text-main);
+}
+.card-tab-btn.active {
+  color: #ffffff;
+}
+body.theme-light .card-tab-btn.active,
+:root[data-theme="light"] .card-tab-btn.active {
+  color: var(--text-main);
+}
+.card-tab-btn .tab-low-dot {
+  position: static;
+  margin-left: 2px;
+}
+
+@keyframes tabPaneSlideLeft {
+  from { opacity: 0; transform: translate3d(14px, 0, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes tabPaneSlideRight {
+  from { opacity: 0; transform: translate3d(-14px, 0, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.card-tab-pane.tab-pane-in-left {
+  animation: tabPaneSlideLeft 360ms var(--ease-liquid) both;
+}
+.card-tab-pane.tab-pane-in-right {
+  animation: tabPaneSlideRight 360ms var(--ease-liquid) both;
+}
+
+.card-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transform-style: preserve-3d;
+}
+
+.quota-pane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quota-summary-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.quota-refresh-btn.is-spinning svg {
+  animation: spinSlowBtn 0.9s linear infinite;
+}
+
+/* 额度卡片网格 */
+.mini-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mini-quota-tile {
+  position: relative;
+  overflow: hidden;
+  padding: 10px 8px 9px;
+  border-radius: 16px;
+  border: 1px solid var(--edge);
+  background: var(--text-bed);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.26),
+    0 8px 18px -10px rgba(0, 0, 0, 0.45);
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 320ms var(--ease-bounce), border-color var(--ui), box-shadow var(--ui);
+}
+
+.liquid-cloud.is-floating .mini-quota-tile {
+  animation: subFloat 4.2s ease-in-out infinite;
+}
+.liquid-cloud.is-floating .mini-quota-tile:nth-child(2) { animation-delay: 0.55s; }
+.liquid-cloud.is-floating .mini-quota-tile:nth-child(3) { animation-delay: 1.1s; }
+
+.mini-quota-tile:hover,
+.mini-quota-tile.is-selected {
+  transform: translateY(-3px) scale(1.02);
+  border-color: var(--edge-strong);
+  box-shadow:
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.34),
+    0 12px 24px -10px var(--glow-color);
+}
+.mini-quota-tile:hover .ring-wrap { transform: scale(1.04); }
+.mini-quota-tile:hover .ring-wrap::before { opacity: 0.50; }
+
+.mini-quota-tile.is-low {
+  border-color: rgba(255, 46, 109, 0.48);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.24),
+    0 8px 22px -10px rgba(255, 46, 109, 0.52);
+}
+
+.mini-quota-name {
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-quota-val {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mini-quota-tile.is-low .mini-quota-val {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* 荧光液态玻璃圆环 */
+.ring-wrap {
+  --ring-size: 48px;
+  --fl-a: #00ffd5;
+  --fl-b: #00d4ff;
+  --fl-glow: rgba(0, 255, 213, 0.55);
+  --fl-rim: rgba(168, 255, 240, 0.65);
+  position: relative;
+  isolation: isolate;
+  width: var(--ring-size);
+  height: var(--ring-size);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  transition: transform 320ms var(--ease-bounce);
+}
+
+.ring-wrap.sm { --ring-size: 50px; }
+.ring-wrap:hover { transform: scale(1.06); }
+
+.ring-wrap.is-low {
+  --fl-a: #ff2e6d;
+  --fl-b: #ff6b4a;
+  --fl-glow: rgba(255, 46, 109, 0.58);
+  --fl-rim: rgba(255, 176, 198, 0.68);
+}
+
+body.theme-light .ring-wrap,
+:root[data-theme="light"] .ring-wrap {
+  --fl-a: #00b89c;
+  --fl-b: #0091ff;
+  --fl-glow: rgba(0, 184, 156, 0.36);
+  --fl-rim: rgba(0, 168, 150, 0.42);
+}
+
+body.theme-light .ring-wrap.is-low,
+:root[data-theme="light"] .ring-wrap.is-low {
+  --fl-a: #f01858;
+  --fl-b: #ff5a36;
+  --fl-glow: rgba(240, 24, 88, 0.36);
+  --fl-rim: rgba(240, 24, 88, 0.45);
+}
+
+/* L1 荧光外光晕 */
+.ring-wrap::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, var(--fl-a), var(--fl-b), transparent 62%, var(--fl-a));
+  filter: blur(10px);
+  opacity: 0.48;
+  z-index: -2;
+  transition: opacity var(--ui) var(--ease-liquid);
+}
+
+.ring-wrap.is-low::before {
+  background: radial-gradient(circle, var(--fl-glow), rgba(255, 78, 56, 0.22) 68%, transparent 100%);
+  opacity: 0.62;
+}
+
+body.theme-light .ring-wrap::before,
+:root[data-theme="light"] .ring-wrap::before { opacity: 0.34; }
+
+/* L2 玻璃凹槽底座 */
+.ring-well {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.03) 55%, rgba(0, 0, 0, 0.18));
+  border: 1px solid var(--edge-strong);
+  box-shadow:
+    inset 0 1.5px 3px rgba(0, 0, 0, 0.38),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.26),
+    0 6px 14px -6px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  z-index: -1;
+}
+
+body.theme-light .ring-well,
+:root[data-theme="light"] .ring-well {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.88), rgba(244, 236, 248, 0.72));
+  box-shadow:
+    inset 0 1.5px 3px rgba(96, 52, 92, 0.14),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.95),
+    0 6px 14px -6px rgba(96, 52, 92, 0.24);
+}
+
+/* L3 荧光液弧 SVG */
+.ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.11);
+  stroke-width: 4.8;
+}
+body.theme-light .ring-track,
+:root[data-theme="light"] .ring-track { stroke: rgba(15, 23, 42, 0.09); }
+
+.ring-glow {
+  fill: none;
+  stroke-width: 7.4;
+  stroke-linecap: round;
+  opacity: 0.68;
+  filter: blur(3.2px);
+  transition: stroke-dashoffset 680ms var(--ease-liquid);
+}
+
+.ring-arc {
+  fill: none;
+  stroke-width: 4.4;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 3.5px var(--fl-glow));
+  transition: stroke-dashoffset 680ms var(--ease-liquid);
+}
+
+.ring-sheen {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.86);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  opacity: 0.82;
+  transition: stroke-dashoffset 680ms var(--ease-liquid);
+}
+
+/* 外圈巡游高光 */
+.ring-glint {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0deg 290deg, var(--fl-rim) 332deg, rgba(255, 255, 255, 0.92) 348deg, transparent 358deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  opacity: 0.68;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 低额脉冲波纹 */
+.ring-wrap.is-low::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--fl-a);
+  box-shadow: 0 0 8px var(--fl-glow);
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0;
+}
+
+/* 动态联动（宿主容器加 .is-dynamic 即可开启） */
+.liquid-cloud.is-dynamic .ring-wrap::before { animation: ringHaloSpin var(--flow-duration) linear infinite; }
+.liquid-cloud.is-dynamic .ring-glint { animation: ringGlintOrbit calc(var(--flow-duration) * 0.65) linear infinite; }
+.liquid-cloud.is-dynamic .ring-glow { animation: ringGlowBreath 3.4s ease-in-out infinite; }
+.liquid-cloud.is-dynamic .ring-wrap.is-low::after { animation: bubblePulse 2.2s ease-out infinite; }
+
+/* 凸面玻璃内芯 */
+.ring-core {
+  position: relative;
+  overflow: hidden;
+  z-index: 1;
+  width: calc(100% - 15px);
+  height: calc(100% - 15px);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.05) 45%, rgba(0, 0, 0, 0.16) 100%),
+    var(--text-bed);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.52),
+    0 2px 6px rgba(0, 0, 0, 0.34);
+}
+
+.ring-core::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(120deg, transparent 34%, rgba(255, 255, 255, 0.18) 50%, transparent 66%) 120% 0 / 260% 100%;
+  opacity: 0;
+}
+
+.liquid-cloud.is-dynamic .ring-core::after { animation: ringDomeSweep 9.2s var(--ease-liquid) infinite; }
+.mini-quota-tile:nth-child(2) .ring-core::after { animation-delay: 1.4s; }
+.mini-quota-tile:nth-child(3) .ring-core::after { animation-delay: 2.8s; }
+
+body.theme-light .ring-core,
+:root[data-theme="light"] .ring-core {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 244, 250, 0.84) 100%);
+  border-color: rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 1px 2px #ffffff,
+    0 2px 6px rgba(96, 52, 92, 0.16);
+}
+
+/* 注意必须用 .ring-core > span，避免覆盖 .ring-well / .ring-glint 的 absolute 定位 */
+.ring-core > span {
+  position: relative;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.ring-wrap.is-low .ring-core > span { color: #ff94b2; }
+body.theme-light .ring-wrap.is-low .ring-core > span,
+:root[data-theme="light"] .ring-wrap.is-low .ring-core > span { color: var(--danger); }
+
+.quota-detail-card {
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--edge);
+  background: var(--text-bed);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.quota-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quota-detail-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quota-detail-plan {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.quota-detail-nums {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.quota-detail-extra {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.quota-detail-err {
+  color: var(--danger);
+  font-weight: 600;
+}
+.quota-detail-time {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-empty-state {
+  padding: 18px 12px;
+  border-radius: 14px;
+  border: 1px dashed var(--edge);
+  background: var(--text-bed);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.quota-settings-btn {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--accent-1-rgb), 0.45);
+  background: rgba(var(--accent-1-rgb), 0.18);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 180ms ease, transform 140ms ease;
+}
+.quota-settings-btn:hover {
+  background: rgba(var(--accent-1-rgb), 0.30);
+  transform: translateY(-1px);
+}
+
 /* Toast */
 .toast {
   position: fixed;
@@ -861,4 +1438,15 @@ body.theme-light .progress-track { background: rgba(15, 23, 42, 0.16); }
   .liquid-cloud.is-morphing { transition: none !important; }
   .lyrics-panel.is-lyrics-morphing { transition: none !important; }
   .view.view-morph-in { animation: none !important; }
+  .liquid-cloud.is-dynamic .ring-wrap::before,
+  .liquid-cloud.is-dynamic .ring-glint,
+  .liquid-cloud.is-dynamic .ring-glow,
+  .liquid-cloud.is-dynamic .ring-wrap.is-low::after,
+  .liquid-cloud.is-dynamic .ring-core::after,
+  .liquid-cloud.is-floating .mini-quota-tile {
+    animation: none !important;
+  }
+  .card-tab-pill { transition: none !important; }
+  .card-tab-pane.tab-pane-in-left,
+  .card-tab-pane.tab-pane-in-right { animation: none !important; }
 }

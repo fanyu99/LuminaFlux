@@ -37,6 +37,18 @@
     pillPlayIcon: document.getElementById("pillPlayIcon"),
     pillBubbleBtn: document.getElementById("pillBubbleBtn"),
 
+    cardTabBar: document.getElementById("cardTabBar"),
+    cardTabPill: document.getElementById("cardTabPill"),
+    cardQuotaLowDot: document.getElementById("cardQuotaLowDot"),
+    cardMusicPane: document.getElementById("cardMusicPane"),
+    cardQuotaPane: document.getElementById("cardQuotaPane"),
+    quotaSummaryText: document.getElementById("quotaSummaryText"),
+    quotaRefreshBtn: document.getElementById("quotaRefreshBtn"),
+    cardQuotaGrid: document.getElementById("cardQuotaGrid"),
+    cardQuotaEmpty: document.getElementById("cardQuotaEmpty"),
+    quotaOpenSettingsBtn: document.getElementById("quotaOpenSettingsBtn"),
+    quotaDetailCard: document.getElementById("quotaDetailCard"),
+
     sourceBtn: document.getElementById("sourceBtn"),
     sourceName: document.getElementById("sourceName"),
     sourcePopover: document.getElementById("sourcePopover"),
@@ -115,6 +127,10 @@
 
   const state = {
     mode: "pill", // 'pill' | 'expanded' | 'bubble'
+    activeTab: "music", // 'music' | 'quota'
+    quotas: [],
+    quotaRefreshing: false,
+    selectedQuotaId: null,
     config: {
       appearanceMode: "system",
       themeMode: "plasma",
@@ -449,6 +465,7 @@
     root.setProperty("--glow-color", rgbNormToCss(palette.primary, 0.38));
     root.setProperty("--fab-text", "#ffffff");
     document.body.classList.toggle("theme-light", !isDark);
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
 
     liquid.setPalette(palette);
   }
@@ -527,6 +544,7 @@
   function applyFloatEnabled(enabled) {
     const on = Boolean(enabled);
     if (els.stage) els.stage.classList.toggle("is-paused", !on);
+    if (els.shell) els.shell.classList.toggle("is-floating", on);
   }
 
   function normalizeRoi(roi) {
@@ -650,6 +668,7 @@
     root.setProperty("--glass-blur", `${c.blur.toFixed(1)}px`);
 
     applyFloatEnabled(c.floatEnabled !== false);
+    if (els.shell) els.shell.classList.toggle("is-dynamic", Boolean(c.liquidDynamic));
     els.pinBtn.classList.toggle("active", Boolean(c.pinned));
     els.lyricsToggleBtn.classList.toggle("active", Boolean(c.showLyricsPanel));
     els.lyricsPanel.classList.toggle("hidden", !c.showLyricsPanel);
@@ -782,6 +801,8 @@
     els.pillView.classList.remove("view-morph-in");
     els.cardView.classList.remove("view-morph-in");
     els.bubbleView.classList.remove("view-morph-in");
+    if (els.cardMusicPane) els.cardMusicPane.classList.remove("tab-pane-in-left", "tab-pane-in-right");
+    if (els.cardQuotaPane) els.cardQuotaPane.classList.remove("tab-pane-in-left", "tab-pane-in-right");
   }
 
   function cancelActiveMorph(applyTargetBounds = false) {
@@ -1023,9 +1044,12 @@
       liquid.invalidate(350);
       state.activeLyricIdx = -1;
       updateLiveProgressAndLyrics();
-      if (nextMode === "expanded" && state.config.showLyricsPanel) {
-        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
-        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+      if (nextMode === "expanded") {
+        requestAnimationFrame(() => moveCardTabPill(true));
+        if (state.config.showLyricsPanel) {
+          requestAnimationFrame(() => scrollActiveLyricToCenter(true));
+          requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+        }
       }
       return;
     }
@@ -1156,8 +1180,9 @@
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
-        if (state.mode === "expanded" && state.config.showLyricsPanel) {
-          scrollActiveLyricToCenter(true);
+        if (state.mode === "expanded") {
+          moveCardTabPill(true);
+          if (state.config.showLyricsPanel) scrollActiveLyricToCenter(true);
         }
       });
     }, MORPH_DURATION_MS + 40);
@@ -1533,7 +1558,7 @@
     }
 
     els.shell.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button, input, label, .header-actions, .source-pill, .lyrics-panel, .popover")) return;
+      if (e.target.closest("button, input, label, .header-actions, .source-pill, .lyrics-panel, .popover, .card-tabs, .quota-pane-bar, .mini-quota-tile")) return;
       // In pill mode, ONLY allow dragging from the explicit top drag handle
       if (state.mode === "pill" && !e.target.closest("#pillDragHandle")) return;
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
@@ -1604,6 +1629,421 @@
     if (e.target.closest("button, input, label, #pillDragHandle")) return;
     setMode("expanded");
   });
+
+  // =========================================================================
+  // Tab Switcher & Fluorescent Liquid Glass Quota Ring UI
+  // =========================================================================
+  const RING_RADIUS = 22;
+  const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+  function getQuotaLowThreshold(id) {
+    const list = Array.isArray(state.config.quotas) ? state.config.quotas : [];
+    const found = list.find((p) => p && String(p.id) === String(id));
+    if (found && typeof found.lowThresholdPercent === "number" && isFinite(found.lowThresholdPercent)) {
+      return Math.max(0, Math.min(100, found.lowThresholdPercent));
+    }
+    return 10;
+  }
+
+  function isQuotaLow(item) {
+    if (!item || item.isValid === false) return true;
+    if (typeof item.percent === "number" && isFinite(item.percent)) {
+      return item.percent <= getQuotaLowThreshold(item.id);
+    }
+    return false;
+  }
+
+  function formatAmountCompact(val, unit) {
+    if (typeof val !== "number" || !isFinite(val)) return "";
+    const u = String(unit || "").trim();
+    const upper = u.toUpperCase();
+    let numStr;
+    if (Math.abs(val) >= 1000000) numStr = `${(val / 1000000).toFixed(1)}M`;
+    else if (Math.abs(val) >= 1000) numStr = `${(val / 1000).toFixed(1)}k`;
+    else if (Number.isInteger(val)) numStr = String(val);
+    else numStr = val.toFixed(val < 10 ? 2 : 1);
+
+    if (upper === "CNY" || upper === "RMB") return `¥${numStr}`;
+    if (upper === "USD") return `$${numStr}`;
+    return u ? `${numStr} ${u}` : numStr;
+  }
+
+  function formatQuotaValue(item) {
+    if (!item || item.isValid === false) return "异常";
+    const hasRem = typeof item.remaining === "number" && isFinite(item.remaining);
+    const hasUsed = typeof item.used === "number" && isFinite(item.used);
+    const hasTotal = typeof item.total === "number" && isFinite(item.total);
+    if (hasRem && hasTotal && item.total > 0) {
+      return `${formatAmountCompact(item.remaining, item.unit)}/${formatAmountCompact(item.total, "")}`;
+    }
+    if (hasRem) return formatAmountCompact(item.remaining, item.unit);
+    if (hasUsed) return `已用 ${formatAmountCompact(item.used, item.unit)}`;
+    if (typeof item.percent === "number" && isFinite(item.percent)) return `${Math.round(item.percent)}%`;
+    return "—";
+  }
+
+  function formatQuotaTime(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return String(iso);
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      return `${hh}:${mm}:${ss}`;
+    } catch (_) {
+      return String(iso);
+    }
+  }
+
+  function buildRingSvgHtml(percent, gradId, isLow) {
+    const pct = (typeof percent === "number" && isFinite(percent))
+      ? Math.max(0, Math.min(100, percent))
+      : 0;
+    const offset = (RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+    const c1 = isLow ? "var(--fl-a)" : "var(--fl-a)";
+    const c2 = isLow ? "var(--fl-b)" : "var(--fl-b)";
+    return `
+      <svg class="ring-svg" viewBox="0 0 56 56" aria-hidden="true">
+        <defs>
+          <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="${c1}" />
+            <stop offset="100%" stop-color="${c2}" />
+          </linearGradient>
+        </defs>
+        <circle class="ring-track" cx="28" cy="28" r="${RING_RADIUS}" />
+        <circle class="ring-glow" cx="28" cy="28" r="${RING_RADIUS}"
+                stroke="url(#${gradId})"
+                stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${offset}" />
+        <circle class="ring-arc" cx="28" cy="28" r="${RING_RADIUS}"
+                stroke="url(#${gradId})"
+                stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${offset}" />
+        <circle class="ring-sheen" cx="28" cy="28" r="${RING_RADIUS}"
+                stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${offset}" />
+      </svg>
+    `;
+  }
+
+  function renderQuotaDetail(item) {
+    if (!els.quotaDetailCard) return;
+    if (!item) {
+      els.quotaDetailCard.classList.add("hidden");
+      els.quotaDetailCard.innerHTML = "";
+      return;
+    }
+    const name = escapeHtml(item.name || item.id || "Agent");
+    const plan = escapeHtml(item.planName || "");
+    const timeStr = formatQuotaTime(item.updatedAt);
+
+    let bodyHtml = "";
+    if (item.isValid === false) {
+      bodyHtml = `<div class="quota-detail-err">${escapeHtml(item.invalidMessage || "查询失败")}</div>`;
+    } else {
+      const parts = [];
+      if (typeof item.remaining === "number" && isFinite(item.remaining)) {
+        parts.push(`剩余 ${escapeHtml(formatAmountCompact(item.remaining, item.unit))}`);
+      }
+      if (typeof item.used === "number" && isFinite(item.used)) {
+        parts.push(`已用 ${escapeHtml(formatAmountCompact(item.used, item.unit))}`);
+      }
+      if (typeof item.total === "number" && isFinite(item.total)) {
+        parts.push(`总额 ${escapeHtml(formatAmountCompact(item.total, item.unit))}`);
+      }
+      if (parts.length > 0) {
+        bodyHtml += `<div class="quota-detail-nums">${parts.join(" · ")}</div>`;
+      }
+      if (item.extra) {
+        bodyHtml += `<div class="quota-detail-extra">${escapeHtml(item.extra)}</div>`;
+      }
+    }
+
+    els.quotaDetailCard.innerHTML = `
+      <div class="quota-detail-head">
+        <span class="quota-detail-title">${name}</span>
+        ${plan ? `<span class="quota-detail-plan">${plan}</span>` : ""}
+      </div>
+      ${bodyHtml}
+      ${timeStr ? `<div class="quota-detail-time">更新于 ${escapeHtml(timeStr)}</div>` : ""}
+    `;
+    els.quotaDetailCard.classList.remove("hidden");
+  }
+
+  function renderQuotaViews() {
+    const items = Array.isArray(state.quotas) ? state.quotas : [];
+    const hasLow = items.some((it) => isQuotaLow(it));
+
+    if (els.cardQuotaLowDot) els.cardQuotaLowDot.classList.toggle("hidden", !hasLow);
+    if (els.quotaSummaryText) {
+      els.quotaSummaryText.textContent = items.length > 0
+        ? `Agent 额度 · ${items.length} 项`
+        : "Agent 额度";
+    }
+
+    // Card quota grid
+    if (els.cardQuotaGrid && els.cardQuotaEmpty) {
+      if (items.length === 0) {
+        els.cardQuotaGrid.innerHTML = "";
+        els.cardQuotaGrid.classList.add("hidden");
+        els.cardQuotaEmpty.classList.remove("hidden");
+        renderQuotaDetail(null);
+      } else {
+        els.cardQuotaEmpty.classList.add("hidden");
+        els.cardQuotaGrid.classList.remove("hidden");
+        els.cardQuotaGrid.innerHTML = items.map((item, idx) => {
+          const low = isQuotaLow(item);
+          const selected = state.selectedQuotaId && String(state.selectedQuotaId) === String(item.id);
+          const pct = (typeof item.percent === "number" && isFinite(item.percent)) ? Math.round(item.percent) : null;
+          const coreText = item.isValid === false ? "!" : (pct !== null ? `${pct}%` : "—");
+          const valText = formatQuotaValue(item);
+          return `
+            <div class="mini-quota-tile ${low ? "is-low" : ""} ${selected ? "is-selected" : ""}" data-quota-id="${escapeHtml(item.id || String(idx))}">
+              <div class="ring-wrap sm ${low ? "is-low" : ""}">
+                <span class="ring-well" aria-hidden="true"></span>
+                ${buildRingSvgHtml(pct, `card-ring-grad-${idx}`, low)}
+                <span class="ring-glint" aria-hidden="true"></span>
+                <div class="ring-core"><span>${escapeHtml(coreText)}</span></div>
+              </div>
+              <div class="mini-quota-name">${escapeHtml(item.name || item.id || "Agent")}</div>
+              <div class="mini-quota-val">${escapeHtml(valText)}</div>
+            </div>
+          `;
+        }).join("");
+
+        els.cardQuotaGrid.querySelectorAll(".mini-quota-tile").forEach((tile) => {
+          const qid = tile.dataset.quotaId;
+          const item = items.find((x, i) => String(x.id || i) === String(qid));
+          if (!item) return;
+          tile.addEventListener("pointerenter", () => renderQuotaDetail(item));
+          tile.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.selectedQuotaId = item.id;
+            els.cardQuotaGrid.querySelectorAll(".mini-quota-tile").forEach((el) => {
+              el.classList.toggle("is-selected", el === tile);
+            });
+            renderQuotaDetail(item);
+            if (state.mode === "expanded" && state.activeTab === "quota") {
+              syncWindowSizeAnchoredCenter();
+            }
+          });
+        });
+
+        const activeItem = (state.selectedQuotaId && items.find((x) => String(x.id) === String(state.selectedQuotaId))) || items[0];
+        if (activeItem) {
+          state.selectedQuotaId = activeItem.id;
+          renderQuotaDetail(activeItem);
+        }
+      }
+    }
+
+    if (state.mode === "expanded" && state.activeTab === "quota" && !state.isMorphing) {
+      syncWindowSizeAnchoredCenter();
+    }
+  }
+
+  function moveCardTabPill(immediate = false) {
+    const pill = els.cardTabPill;
+    const bar = els.cardTabBar;
+    if (!pill || !bar) return;
+    const activeBtn = bar.querySelector(`.card-tab-btn[data-tab="${state.activeTab}"]`);
+    if (!activeBtn || activeBtn.offsetWidth === 0) return;
+    if (immediate) pill.classList.add("is-instant");
+    pill.style.width = `${activeBtn.offsetWidth}px`;
+    pill.style.height = `${activeBtn.offsetHeight}px`;
+    pill.style.transform = `translate3d(${activeBtn.offsetLeft}px, ${activeBtn.offsetTop}px, 0)`;
+    if (immediate) {
+      void pill.offsetWidth;
+      pill.classList.remove("is-instant");
+    }
+  }
+
+  function applyQuotasUpdate(list) {
+    state.quotas = Array.isArray(list) ? list : [];
+    renderQuotaViews();
+  }
+
+  function setActiveTab(tab) {
+    const nextTab = tab === "quota" ? "quota" : "music";
+    const prevTab = state.activeTab;
+    if (prevTab === nextTab) {
+      moveCardTabPill(false);
+      return;
+    }
+    state.activeTab = nextTab;
+
+    if (els.cardTabBar) {
+      els.cardTabBar.querySelectorAll(".card-tab-btn").forEach((btn) => {
+        const active = btn.dataset.tab === nextTab;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+    moveCardTabPill(false);
+
+    if (nextTab === "quota" && state.sourceOpen) {
+      state.sourceOpen = false;
+      els.sourcePopover.classList.add("hidden");
+    }
+
+    const incomingPane = nextTab === "quota" ? els.cardQuotaPane : els.cardMusicPane;
+    const slideClass = nextTab === "quota" ? "tab-pane-in-left" : "tab-pane-in-right";
+
+    if (state.mode !== "expanded" || reducedMotion.matches) {
+      if (els.cardMusicPane) els.cardMusicPane.classList.toggle("hidden", nextTab !== "music");
+      if (els.cardQuotaPane) els.cardQuotaPane.classList.toggle("hidden", nextTab !== "quota");
+      if (nextTab === "quota") renderQuotaViews();
+      if (state.mode === "expanded") syncWindowSizeAnchoredCenter();
+      return;
+    }
+
+    // 1. Capture current shell geometry BEFORE toggling tab panes
+    const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
+    const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
+    const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
+    const curLeft = parseFloat(getComputedStyle(els.shell).left) || 0;
+    const curTop = parseFloat(getComputedStyle(els.shell).top) || 0;
+    const fromCx = state.winRect.x + state.winRect.w / 2 + curLeft;
+    const fromWinW = Math.round(fromShellW + PAD * 2);
+    const fromWinH = Math.round(fromShellH + PAD * 2);
+    const fromWinRect = {
+      x: Math.round(fromCx - fromWinW / 2),
+      y: Math.round(state.winRect.y + curTop),
+      w: fromWinW,
+      h: fromWinH,
+    };
+
+    const token = ++state.morphToken;
+    if (state.morphSettleTimer !== null) {
+      clearTimeout(state.morphSettleTimer);
+      state.morphSettleTimer = null;
+    }
+    clearViewMorphClasses();
+
+    // 2. Toggle pane visibility & measure target card height
+    els.shell.classList.add("is-morph-init");
+    els.shell.classList.remove("is-morphing");
+    els.shell.style.height = "";
+    els.shell.style.left = "";
+    els.shell.style.top = "";
+    els.shell.style.width = `${SIZES.cardBase.w}px`;
+    if (els.cardMusicPane) els.cardMusicPane.classList.toggle("hidden", nextTab !== "music");
+    if (els.cardQuotaPane) els.cardQuotaPane.classList.toggle("hidden", nextTab !== "quota");
+    if (nextTab === "quota") renderQuotaViews();
+    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode("expanded", fromWinRect);
+
+    // 3. Union envelope + initial clip rect
+    const envLeft = Math.min(fromWinRect.x, toWinRect.x);
+    const envTop = Math.min(fromWinRect.y, toWinRect.y);
+    const envRight = Math.max(fromWinRect.x + fromWinRect.w, toWinRect.x + toWinRect.w);
+    const envBottom = Math.max(fromWinRect.y + fromWinRect.h, toWinRect.y + toWinRect.h);
+    const envWinRect = {
+      x: Math.round(envLeft),
+      y: Math.round(envTop),
+      w: Math.round(envRight - envLeft),
+      h: Math.round(envBottom - envTop),
+    };
+    const envCx = envWinRect.x + envWinRect.w / 2;
+    const fromLeft = (fromWinRect.x + fromWinRect.w / 2) - envCx;
+    const fromTop = fromWinRect.y - envWinRect.y;
+    const toLeft = (toWinRect.x + toWinRect.w / 2) - envCx;
+    const toTop = toWinRect.y - envWinRect.y;
+    const initClip = [(fromWinRect.x - envWinRect.x) + PAD, (fromWinRect.y - envWinRect.y) + PAD, fromShellW, fromShellH];
+
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+
+    // 4. Animate shell morph + incoming pane slide
+    els.shell.style.width = `${fromShellW}px`;
+    els.shell.style.height = `${fromShellH}px`;
+    els.shell.style.borderRadius = `${fromRadius}px`;
+    els.shell.style.left = `${fromLeft}px`;
+    els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+    els.shell.classList.remove("is-morph-init");
+    els.shell.classList.add("is-morphing");
+    if (incomingPane) incomingPane.classList.add(slideClass);
+
+    liquid.invalidate(MORPH_DURATION_MS + 40);
+    syncBackgroundLayers();
+
+    requestAnimationFrame(() => {
+      if (token !== state.morphToken) return;
+      els.shell.style.width = `${toShellW}px`;
+      els.shell.style.height = `${toShellH}px`;
+      els.shell.style.borderRadius = `${toR}px`;
+      els.shell.style.left = `${toLeft}px`;
+      els.shell.style.top = `${toTop}px`;
+    });
+
+    // 5. Settle native window back to tight bounds
+    state.morphSettleTimer = setTimeout(async () => {
+      if (token !== state.morphToken) return;
+      state.morphSettleTimer = null;
+      state.winRect = { ...toWinRect };
+      await queueWindowBounds(toWinRect, toR);
+      if (token !== state.morphToken) return;
+      state.isMorphing = false;
+      els.shell.classList.add("is-morph-init");
+      els.shell.classList.remove("is-morphing");
+      clearViewMorphClasses();
+      clearMorphInlineStyles();
+      requestAnimationFrame(() => {
+        if (token !== state.morphToken) return;
+        els.shell.classList.remove("is-morph-init");
+        liquid.resize();
+        layoutBgImage();
+        moveCardTabPill(true);
+      });
+    }, MORPH_DURATION_MS + 40);
+  }
+
+  if (els.cardTabBar) {
+    els.cardTabBar.querySelectorAll(".card-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setActiveTab(btn.dataset.tab);
+      });
+    });
+  }
+  if (els.quotaRefreshBtn) {
+    els.quotaRefreshBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (state.quotaRefreshing) return;
+      const a = api();
+      if (!a || !a.refresh_quotas) {
+        showToast("请在桌面客户端中刷新额度");
+        return;
+      }
+      state.quotaRefreshing = true;
+      els.quotaRefreshBtn.classList.add("is-spinning");
+      try {
+        const list = await a.refresh_quotas();
+        if (Array.isArray(list)) applyQuotasUpdate(list);
+        showToast("额度已刷新");
+      } catch (_) {
+        showToast("额度刷新失败");
+      } finally {
+        state.quotaRefreshing = false;
+        els.quotaRefreshBtn.classList.remove("is-spinning");
+      }
+    });
+  }
+  if (els.quotaOpenSettingsBtn) {
+    els.quotaOpenSettingsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const a = api();
+      if (a && a.open_settings_window) {
+        a.open_settings_window().catch(() => {});
+      } else {
+        showToast("请在桌面客户端中打开独立设置窗口");
+      }
+    });
+  }
 
   // Control actions
   async function handlePlayPause(e) {
@@ -1777,6 +2217,12 @@
 
   window.__onMediaState = (snap) => applyMediaState(snap);
   window.__onLyricsUpdate = (payload) => applyLyricsUpdate(payload);
+  window.__onQuotasUpdate = (list) => applyQuotasUpdate(list);
+  window.__onQuotaBusy = (ev) => {
+    const busy = Boolean(ev && ev.busy);
+    state.quotaRefreshing = busy;
+    if (els.quotaRefreshBtn) els.quotaRefreshBtn.classList.toggle("is-spinning", busy);
+  };
   window.__onSystemTheme = (theme) => applyTheme(theme);
   window.__onTrayCommand = (cmd) => {
     if (cmd === "mode_pill") setMode("pill");
@@ -1821,8 +2267,11 @@
       if (typeof params.liquidOpacity === "number") window.FluidCloudAPI.setLiquidOpacity(params.liquidOpacity);
       liquid.setParams(params);
     },
+    updateQuotas: (list) => applyQuotasUpdate(list),
+    setActiveTab: (tab) => setActiveTab(tab),
     getState: () => ({
       mode: state.mode,
+      activeTab: state.activeTab,
       bgImageMode: state.config.bgImageMode,
       bgOpacity: state.config.bgOpacity,
       liquidOpacity: state.config.liquidOpacity,
@@ -1848,9 +2297,21 @@
         if (p.theme) applyTheme(p.theme);
         if (p.media) applyMediaState(p.media);
         if (p.lyrics) applyLyricsUpdate(p.lyrics);
+        if (Array.isArray(p.quotas)) applyQuotasUpdate(p.quotas);
+        if (
+          (!Array.isArray(p.quotas) || p.quotas.length === 0) &&
+          Array.isArray(state.config.quotas) &&
+          state.config.quotas.some((q) => q && q.enabled !== false) &&
+          a.refresh_quotas
+        ) {
+          a.refresh_quotas().then((list) => {
+            if (Array.isArray(list)) applyQuotasUpdate(list);
+          }).catch(() => {});
+        }
       } catch (e) {}
     } else {
       applyConfigToUI();
+      renderQuotaViews();
     }
     setMode("pill", false);
     syncVisibility();

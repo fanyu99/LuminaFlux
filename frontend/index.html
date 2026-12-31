@@ -82,71 +82,100 @@
           <div id="sourceList" class="source-list"></div>
         </div>
 
-        <!-- Main Track Row -->
-        <div class="track-row depth-layer layer-z42">
-          <div class="card-cover-wrap float-card float-cycle-b sub-float">
-            <div class="cover-aura"></div>
-            <img id="cardCover" class="cover-img hidden" alt="" />
-            <div id="cardCoverFallback" class="cover-fallback lg" aria-hidden="true">
-              <svg viewBox="0 0 24 24" class="icon lg"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <!-- Card Tab Switcher -->
+        <div id="cardTabBar" class="card-tabs depth-layer layer-z42" role="tablist" aria-label="卡片功能切换">
+          <div id="cardTabPill" class="card-tab-pill" aria-hidden="true"></div>
+          <button type="button" class="card-tab-btn active" data-tab="music" role="tab" aria-selected="true">音乐</button>
+          <button type="button" class="card-tab-btn" data-tab="quota" role="tab" aria-selected="false">
+            <span>额度</span>
+            <span id="cardQuotaLowDot" class="tab-low-dot hidden"></span>
+          </button>
+        </div>
+
+        <!-- Card Tab: Music -->
+        <div id="cardMusicPane" class="card-tab-pane">
+          <!-- Main Track Row -->
+          <div class="track-row depth-layer layer-z42">
+            <div class="card-cover-wrap float-card float-cycle-b sub-float">
+              <div class="cover-aura"></div>
+              <img id="cardCover" class="cover-img hidden" alt="" />
+              <div id="cardCoverFallback" class="cover-fallback lg" aria-hidden="true">
+                <svg viewBox="0 0 24 24" class="icon lg"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              </div>
+            </div>
+
+            <div class="track-meta">
+              <div id="cardTitle" class="card-title">未检测到媒体播放</div>
+              <div id="cardArtist" class="card-artist">等待系统 SMTC 媒体会话...</div>
+              <div id="cardInlineLyric" class="card-inline-lyric"></div>
             </div>
           </div>
 
-          <div class="track-meta">
-            <div id="cardTitle" class="card-title">未检测到媒体播放</div>
-            <div id="cardArtist" class="card-artist">等待系统 SMTC 媒体会话...</div>
-            <div id="cardInlineLyric" class="card-inline-lyric"></div>
+          <!-- Expandable Scrolling Lyrics Panel -->
+          <div id="lyricsPanel" class="lyrics-panel depth-layer layer-z18 hidden">
+            <div id="lyricsContent" class="lyrics-content"></div>
+          </div>
+
+          <!-- Progress Bar (read-only when source SMTC does not expose seek) -->
+          <div class="progress-wrap depth-layer layer-z18">
+            <div id="progressBarTrack" class="progress-track" title="当前音源未向 SMTC 开放进度拖动">
+              <div id="progressFill" class="progress-fill"></div>
+              <input id="progressSeek" type="range" min="0" max="100" step="0.1" value="0" class="progress-seek hidden" aria-label="播放进度" />
+            </div>
+            <div class="progress-times">
+              <span id="timeCurrent">00:00</span>
+              <span id="timeDuration">00:00</span>
+            </div>
+          </div>
+
+          <!-- Pure Native SMTC Controls Row -->
+          <div class="controls-row">
+            <div class="depth-layer layer-z42">
+              <button id="lyricsToggleBtn" class="icon-btn md" title="展开 / 收起滚动歌词">
+                <svg viewBox="0 0 24 24" class="icon sm"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+              </button>
+            </div>
+
+            <div class="depth-layer layer-z42">
+              <button id="prevBtn" class="icon-btn md" title="上一首">
+                <svg viewBox="0 0 24 24" class="icon sm fill"><polygon points="19,20 9,12 19,4"/><line x1="5" y1="19" x2="5" y2="5" stroke-width="2.2"/></svg>
+              </button>
+            </div>
+
+            <div class="depth-layer layer-z64">
+              <button id="mainPlayBtn" class="play-fab" title="播放 / 暂停">
+                <svg id="mainPlayIcon" viewBox="0 0 24 24" class="icon md fill"><polygon points="6,4 20,12 6,20"/></svg>
+              </button>
+            </div>
+
+            <div class="depth-layer layer-z42">
+              <button id="nextBtn" class="icon-btn md" title="下一首">
+                <svg viewBox="0 0 24 24" class="icon sm fill"><polygon points="5,4 15,12 5,20"/><line x1="19" y1="5" x2="19" y2="19" stroke-width="2.2"/></svg>
+              </button>
+            </div>
+
+            <div class="depth-layer layer-z42">
+              <button id="openAppBtn" class="icon-btn md" title="一键打开 / 关闭媒体主窗口">
+                <svg viewBox="0 0 24 24" class="icon sm"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="7" cy="6.5" r="0.8" fill="currentColor"/><circle cx="10" cy="6.5" r="0.8" fill="currentColor"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
-        <!-- Expandable Scrolling Lyrics Panel -->
-        <div id="lyricsPanel" class="lyrics-panel depth-layer layer-z18 hidden">
-          <div id="lyricsContent" class="lyrics-content"></div>
-        </div>
-
-        <!-- Progress Bar (read-only when source SMTC does not expose seek) -->
-        <div class="progress-wrap depth-layer layer-z18">
-          <div id="progressBarTrack" class="progress-track" title="当前音源未向 SMTC 开放进度拖动">
-            <div id="progressFill" class="progress-fill"></div>
-            <input id="progressSeek" type="range" min="0" max="100" step="0.1" value="0" class="progress-seek hidden" aria-label="播放进度" />
-          </div>
-          <div class="progress-times">
-            <span id="timeCurrent">00:00</span>
-            <span id="timeDuration">00:00</span>
-          </div>
-        </div>
-
-        <!-- Pure Native SMTC Controls Row -->
-        <div class="controls-row">
-          <div class="depth-layer layer-z42">
-            <button id="lyricsToggleBtn" class="icon-btn md" title="展开 / 收起滚动歌词">
-              <svg viewBox="0 0 24 24" class="icon sm"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+        <!-- Card Tab: Agent Quota -->
+        <div id="cardQuotaPane" class="card-tab-pane quota-pane hidden">
+          <div class="quota-pane-bar depth-layer layer-z42">
+            <span id="quotaSummaryText" class="quota-summary-text">Agent 额度</span>
+            <button id="quotaRefreshBtn" type="button" class="icon-btn sm quota-refresh-btn" title="立即刷新额度">
+              <svg viewBox="0 0 24 24" class="icon xs"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             </button>
           </div>
-
-          <div class="depth-layer layer-z42">
-            <button id="prevBtn" class="icon-btn md" title="上一首">
-              <svg viewBox="0 0 24 24" class="icon sm fill"><polygon points="19,20 9,12 19,4"/><line x1="5" y1="19" x2="5" y2="5" stroke-width="2.2"/></svg>
-            </button>
+          <div id="cardQuotaGrid" class="mini-quota-grid depth-layer layer-z42"></div>
+          <div id="cardQuotaEmpty" class="quota-empty-state depth-layer layer-z18 hidden">
+            <span>暂未配置或获取到 Agent 额度</span>
+            <button id="quotaOpenSettingsBtn" type="button" class="quota-settings-btn">打开设置</button>
           </div>
-
-          <div class="depth-layer layer-z64">
-            <button id="mainPlayBtn" class="play-fab" title="播放 / 暂停">
-              <svg id="mainPlayIcon" viewBox="0 0 24 24" class="icon md fill"><polygon points="6,4 20,12 6,20"/></svg>
-            </button>
-          </div>
-
-          <div class="depth-layer layer-z42">
-            <button id="nextBtn" class="icon-btn md" title="下一首">
-              <svg viewBox="0 0 24 24" class="icon sm fill"><polygon points="5,4 15,12 5,20"/><line x1="19" y1="5" x2="19" y2="19" stroke-width="2.2"/></svg>
-            </button>
-          </div>
-
-          <div class="depth-layer layer-z42">
-            <button id="openAppBtn" class="icon-btn md" title="一键打开 / 关闭媒体主窗口">
-              <svg viewBox="0 0 24 24" class="icon sm"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="7" cy="6.5" r="0.8" fill="currentColor"/><circle cx="10" cy="6.5" r="0.8" fill="currentColor"/></svg>
-            </button>
-          </div>
+          <div id="quotaDetailCard" class="quota-detail-card depth-layer layer-z18 hidden"></div>
         </div>
 
       </div>
