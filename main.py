@@ -28,6 +28,7 @@ from backend.config import (
     save_custom_background_image,
     set_autostart,
 )
+from backend.game_mode import GameModeMonitor
 from backend.lyrics_service import LyricsService, make_track_key
 from backend.smtc_service import SMTCService
 from backend.theme import get_windows_system_theme
@@ -48,6 +49,8 @@ from backend.window_control import (
     move_window_pos,
     reapply_transparent_dwm,
     register_protected_transparent_hwnd,
+    set_window_click_through,
+    show_native_context_menu,
     shutdown_backdrop,
     start_window_drag,
     toggle_media_app_window,
@@ -214,12 +217,26 @@ class FluidCloudApp:
         self._attach_lock = threading.RLock()
         self._recompose_lock = threading.Lock()
         self._boot_settle_started: bool = False
+        self._current_island_mode: str = "pill"
+        self._pre_game_mode: str = "pill"
+        self._game_mode_status: dict[str, Any] = {
+            "active": False,
+            "manual": False,
+            "reason": "",
+            "processName": "",
+        }
+        self.game_mode = GameModeMonitor(
+            get_config=lambda: self.config,
+            on_change=self._on_game_mode_change,
+            own_pid=os.getpid(),
+        )
         self.tray = TrayController(
             on_command=self._handle_tray_command,
             get_autostart=get_autostart,
             set_autostart=self._set_autostart_internal,
             initial_theme=self.theme,
             is_media_app_open=self._is_media_app_open,
+            is_game_mode=lambda: bool(self._game_mode_status.get("active", False)),
         )
 
     def _work_area_dict(self) -> dict[str, int]:
@@ -453,6 +470,8 @@ class FluidCloudApp:
                     pass
         elif cmd == "open_settings":
             self.open_settings_window()
+        elif cmd == "toggle_game_mode":
+            self.game_mode.toggle_manual()
         elif cmd == "quit":
             self.shutdown()
             if self.window:
@@ -562,9 +581,36 @@ class FluidCloudApp:
             except Exception:
                 pass
 
+    def _on_game_mode_change(self, status: dict[str, Any]) -> None:
+        prev_active = bool(self._game_mode_status.get("active", False))
+        active = bool(status.get("active", False))
+        self._game_mode_status = dict(status)
+
+        gm_cfg = self.config.get("gameMode") if isinstance(self.config.get("gameMode"), dict) else {}
+        click_through = active and bool(gm_cfg.get("clickThrough", True))
+        if self.hwnd:
+            set_window_click_through(self.hwnd, click_through)
+        self.smtc.set_low_power_mode(active)
+
+        target_mode = self._current_island_mode
+        if active and not prev_active:
+            self._pre_game_mode = self._current_island_mode or "pill"
+            target_mode = "bubble"
+        elif not active and prev_active:
+            target_mode = self._pre_game_mode or "pill"
+
+        payload = {
+            **status,
+            "clickThrough": click_through,
+            "targetMode": target_mode,
+        }
+        self._push_js("__onGameMode", payload)
+        self._push_settings_js("__onGameMode", payload)
+
     def start_services(self) -> None:
         self.smtc.start(timeout=3.5)
         self.tray.start()
+        self.game_mode.start()
         self._theme_thread = threading.Thread(target=self._theme_watch_loop, name="ThemeWatcher", daemon=True)
         self._theme_thread.start()
 
@@ -700,6 +746,7 @@ class FluidCloudApp:
             "autoStart": get_autostart(),
             "theme": self.theme,
             "media": self.smtc.get_snapshot(include_cover=True),
+            "gameModeStatus": self.game_mode.get_status(),
         }
 
     def reset_all_config(self) -> dict[str, Any]:
@@ -715,6 +762,9 @@ class FluidCloudApp:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self.game_mode.stop()
+        if self.hwnd:
+            set_window_click_through(self.hwnd, False)
         self.close_settings_window()
         if self._user_pref_handler is not None:
             try:
@@ -754,6 +804,7 @@ class FluidCloudApp:
             "autoStart": get_autostart(),
             "workArea": self._work_area_dict(),
             "rect": {"x": rect[0], "y": rect[1], "w": rect[2], "h": rect[3]},
+            "gameModeStatus": self.game_mode.get_status(),
         }
 
     def get_media_state(self, known_cover_hash: str | None = None) -> dict[str, Any]:
@@ -793,6 +844,11 @@ class FluidCloudApp:
                 self.config.get("liquidOpacity", self.config.get("glassAlpha")),
                 self.config.get("blur"),
             )
+        if isinstance(partial, dict) and "gameMode" in partial:
+            gm_cfg = self.config.get("gameMode") if isinstance(self.config.get("gameMode"), dict) else {}
+            if self._game_mode_status.get("active") and self.hwnd:
+                set_window_click_through(self.hwnd, bool(gm_cfg.get("clickThrough", True)))
+            self.game_mode.refresh_config()
         self._broadcast_config_sync()
         return self.config
 
@@ -906,6 +962,45 @@ class FluidCloudApp:
         self.config = save_config({"posX": None, "posY": 8})
         return {"x": x, "y": y, "w": w, "h": h}
 
+    def set_island_mode_state(self, mode: str) -> str:
+        if mode in ("pill", "expanded", "bubble"):
+            self._current_island_mode = mode
+        return self._current_island_mode
+
+    def snap_to_edge(self, edge: str, x: float | None = None, y: float | None = None) -> dict[str, Any]:
+        valid = edge if edge in ("left", "right", "top", "bottom") else "right"
+        if x is not None and y is not None:
+            self.config = save_config({
+                "posX": int(round(x)),
+                "posY": int(round(y)),
+            })
+        return {"ok": True, "edge": valid}
+
+    def open_context_menu(self, x: float | None = None, y: float | None = None) -> str | None:
+        if not self.hwnd:
+            return None
+        is_gm = bool(self._game_mode_status.get("active", False))
+        items = [
+            {"id": "mode_pill", "label": "胶囊态"},
+            {"id": "mode_expanded", "label": "展开卡片"},
+            {"id": "toggle_game_mode", "label": "游戏模式", "checked": is_gm},
+            {"separator": True},
+            {"id": "open_settings", "label": "设置"},
+            {"id": "reset_position", "label": "重置位置到顶部居中"},
+            {"separator": True},
+            {"id": "quit", "label": "退出"},
+        ]
+        cmd = show_native_context_menu(self.hwnd, items, x, y)
+        if cmd:
+            threading.Thread(target=self._handle_tray_command, args=(cmd,), daemon=True).start()
+        return cmd
+
+    def set_game_mode(self, enabled: bool) -> dict[str, Any]:
+        return self.game_mode.set_manual(bool(enabled))
+
+    def get_game_mode_status(self) -> dict[str, Any]:
+        return self.game_mode.get_status()
+
     def hide_window(self) -> None:
         self._set_window_visible(False)
 
@@ -935,6 +1030,11 @@ class _BridgeProxy:
     def get_window_rect(self): return self._app.get_window_rect()
     def reset_position(self): return self._app.reset_position()
     def open_settings_window(self): return self._app.open_settings_window()
+    def set_island_mode_state(self, mode): return self._app.set_island_mode_state(mode)
+    def snap_to_edge(self, edge, x=None, y=None): return self._app.snap_to_edge(edge, x, y)
+    def open_context_menu(self, x=None, y=None): return self._app.open_context_menu(x, y)
+    def set_game_mode(self, enabled): return self._app.set_game_mode(enabled)
+    def get_game_mode_status(self): return self._app.get_game_mode_status()
     def hide_window(self): return self._app.hide_window()
     def quit_app(self): return self._app.quit_app()
 
@@ -950,6 +1050,8 @@ class _SettingsBridgeProxy:
     def set_autostart(self, enabled): return self._app.set_autostart(enabled)
     def reset_position(self): return self._app.reset_position()
     def reset_all_config(self): return self._app.reset_all_config()
+    def set_game_mode(self, enabled): return self._app.set_game_mode(enabled)
+    def get_game_mode_status(self): return self._app.get_game_mode_status()
     def start_settings_drag(self): return self._app.start_settings_drag()
     def begin_settings_drag(self): return self._app.begin_settings_drag()
     def drag_settings_move(self): return self._app.drag_settings_move()

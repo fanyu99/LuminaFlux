@@ -217,6 +217,24 @@ body.theme-light .liquid-cloud {
   height: 60px;
   border-radius: 30px;
   margin-top: 0;
+  background: radial-gradient(
+    circle at 30% 25%,
+    rgba(var(--accent-1-rgb), 0.36),
+    rgba(var(--theme-base-rgb), 0.86)
+  );
+}
+.liquid-cloud.game-mode {
+  opacity: 0.78;
+  animation: none !important;
+}
+.liquid-cloud.game-mode .float-card,
+.liquid-cloud.game-mode .bubble-pulse-ring,
+.liquid-cloud.game-mode .bubble-cover,
+.liquid-cloud.game-mode .bubble-wave span {
+  animation: none !important;
+}
+.liquid-cloud.game-mode .bubble-pulse-ring {
+  opacity: 0 !important;
 }
 
 .drag-handle {
@@ -861,4 +879,15 @@ body.theme-light .progress-track { background: rgba(15, 23, 42, 0.16); }
   .liquid-cloud.is-morphing { transition: none !important; }
   .lyrics-panel.is-lyrics-morphing { transition: none !important; }
   .view.view-morph-in { animation: none !important; }
+}
+
+html.reduced-motion *,
+html.reduced-motion *::before,
+html.reduced-motion *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+html.reduced-motion .stage-3d {
+  transform: none !important;
 }

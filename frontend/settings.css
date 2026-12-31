@@ -780,50 +780,95 @@ body.is-dragging * {
   transform: rotate(0.5turn);
 }
 
-/* Compact Switch */
-.switch {
-  position: relative;
-  display: inline-grid;
-  align-items: center;
-  min-height: 34px;
-  cursor: pointer;
+.form-hint {
+  font-size: 12px;
+  color: var(--subtle);
+  line-height: 1.4;
 }
 
-.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-
-.switch-track {
-  width: 46px;
-  height: 26px;
-  border-radius: 99px;
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
   border: 1px solid var(--edge);
   background: var(--control);
-  padding: 2px;
-  transition: background var(--ui) var(--ease-liquid), border-color var(--ui);
+  color: var(--muted);
 }
 
-.switch-thumb {
-  display: block;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: linear-gradient(#ffffff, #e5e8f8);
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.36);
-  transition: transform var(--ui) var(--ease-liquid);
+.status-badge.active {
+  border-color: color-mix(in srgb, var(--ok) 65%, var(--edge));
+  background: color-mix(in srgb, var(--ok) 22%, var(--control));
+  color: var(--ink);
 }
 
-.switch:active .switch-thumb { transform: scaleX(1.14) scaleY(0.92); }
-.switch:active input:checked + .switch-track .switch-thumb { transform: translateX(20px) scaleX(1.14) scaleY(0.92); }
-
-.switch input:checked + .switch-track {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 52%, var(--control)), color-mix(in srgb, var(--secondary) 44%, var(--control)));
-  border-color: var(--primary);
+.proc-group {
+  display: grid;
+  gap: 8px;
 }
 
-.switch input:checked + .switch-track .switch-thumb { transform: translateX(20px); }
+.proc-group + .proc-group {
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
 
-.switch input:focus-visible + .switch-track {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
+.proc-group-head {
+  display: grid;
+  gap: 2px;
+}
+
+.proc-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 28px;
+  align-items: center;
+}
+
+.proc-empty {
+  font-size: 12px;
+  color: var(--subtle);
+}
+
+.proc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--edge);
+  background: var(--control);
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--ink);
+}
+
+.proc-chip button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.proc-chip button:hover {
+  color: var(--danger);
+}
+
+.proc-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.proc-input-row .text-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
 }
 
 /* 3D Zero-Gravity Live Island Preview Stage */
@@ -1472,9 +1517,18 @@ button.mini-icon-btn:active { transform: scale(0.92); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+html.reduced-motion *,
+html.reduced-motion *::before,
+html.reduced-motion *::after {
+  animation: none !important;
+  transition: none !important;
+}
+html.reduced-motion .stage-3d {
+  transform: none !important;
+}
 @media (forced-colors: active) {
   .mini-lightfield, .mini-reflection { display: none; }
-  .mood input, .switch input { opacity: 1; position: static; }
-  .mood-track, .switch-track { display: none; }
+  .mood input { opacity: 1; position: static; }
+  .mood-track { display: none; }
   :where(button, input, select, textarea, [tabindex]):focus-visible { outline-color: Highlight; }
 }

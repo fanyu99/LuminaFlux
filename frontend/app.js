@@ -136,6 +136,20 @@
       showLyricsPanel: false,
       hoverExpand: true,
       floatEnabled: true,
+      reducedMotion: false,
+      gameMode: {
+        autoDetectFullscreen: true,
+        clickThrough: true,
+        includeProcesses: [],
+        excludeProcesses: ["chrome.exe", "msedge.exe", "PotPlayerMini64.exe"],
+      },
+    },
+    gameMode: {
+      active: false,
+      manual: false,
+      reason: "",
+      processName: "",
+      clickThrough: false,
     },
     customBgDataUrl: "",
     bgImgNatural: { w: 0, h: 0 },
@@ -260,8 +274,22 @@
     if (element.textContent !== text) element.textContent = text;
   }
 
+  function isReducedMotionActive() {
+    return Boolean(state.config.reducedMotion) || Boolean(reducedMotion.matches);
+  }
+
+  function applyReducedMotionUI() {
+    const active = isReducedMotionActive();
+    document.documentElement.classList.toggle("reduced-motion", active);
+    if (active) {
+      if (els.stage3d) els.stage3d.style.transform = "";
+      if (state.isMorphing) cancelActiveMorph(true);
+    }
+    liquid.setParams({ reducedMotion: active });
+  }
+
   function syncProgressTimer() {
-    const needed = state.windowVisible && !document.hidden && state.media.connected && state.media.isPlaying;
+    const needed = state.windowVisible && !document.hidden && !state.gameMode.active && state.media.connected && state.media.isPlaying;
     if (needed && state.progressTimer === null) {
       state.progressTimer = setInterval(updateLiveProgressAndLyrics, 50);
     } else if (!needed && state.progressTimer !== null) {
@@ -663,7 +691,9 @@
       gloss: c.gloss,
       frost: c.frost,
       liquidDynamic: c.liquidDynamic,
+      reducedMotion: isReducedMotionActive(),
     });
+    applyReducedMotionUI();
     syncBackgroundLayers();
     resolveAndApplyActiveTheme();
   }
@@ -805,7 +835,7 @@
   }
 
   function animateLyricsPanelToggle(show) {
-    if (state.mode !== "expanded" || reducedMotion.matches) {
+    if (state.mode !== "expanded" || isReducedMotionActive()) {
       cancelActiveMorph(false);
       els.lyricsPanel.classList.toggle("hidden", !show);
       syncWindowSizeAnchoredCenter();
@@ -999,7 +1029,11 @@
     clearTimeout(state.idleCollapseTimer);
 
     const prevMode = state.mode;
-    const shouldMorph = Boolean(impulse) && prevMode !== nextMode && !reducedMotion.matches;
+    const shouldMorph = Boolean(impulse) && prevMode !== nextMode && !isReducedMotionActive();
+    const a = api();
+    if (a && a.set_island_mode_state) {
+      a.set_island_mode_state(nextMode).catch(() => {});
+    }
 
     if (!shouldMorph) {
       cancelActiveMorph(false);
@@ -1012,6 +1046,7 @@
       els.cardView.classList.toggle("hidden", nextMode !== "expanded");
       els.bubbleView.classList.toggle("hidden", nextMode !== "bubble");
       liquid.setParams({ mode: nextMode });
+      liquid.setPaused(nextMode === "bubble");
 
       if (nextMode !== "expanded") {
         state.sourceOpen = false;
@@ -1020,7 +1055,7 @@
 
       syncWindowSizeAnchoredCenter();
       syncBackgroundLayers();
-      liquid.invalidate(350);
+      if (nextMode !== "bubble") liquid.invalidate(350);
       state.activeLyricIdx = -1;
       updateLiveProgressAndLyrics();
       if (nextMode === "expanded" && state.config.showLyricsPanel) {
@@ -1064,6 +1099,7 @@
     els.cardView.classList.toggle("hidden", nextMode !== "expanded");
     els.bubbleView.classList.toggle("hidden", nextMode !== "bubble");
     liquid.setParams({ mode: nextMode });
+    liquid.setPaused(nextMode === "bubble");
 
     if (nextMode !== "expanded") {
       state.sourceOpen = false;
@@ -1349,7 +1385,7 @@
     const targetTop = activeEl.offsetTop - (els.lyricsPanel.clientHeight - activeEl.offsetHeight) / 2;
     els.lyricsPanel.scrollTo({
       top: Math.max(0, targetTop),
-      behavior: instant ? "auto" : "smooth",
+      behavior: (instant || isReducedMotionActive()) ? "auto" : "smooth",
     });
   }
 
@@ -1487,7 +1523,7 @@
   // 3D mouse-follow tilt parallax on the stage
   if (els.stage && els.stage3d) {
     els.stage.addEventListener("pointermove", (e) => {
-      if (state.isDragging) {
+      if (state.isDragging || isReducedMotionActive() || state.mode === "bubble" || state.gameMode.active) {
         els.stage3d.style.transform = "rotateX(0deg) rotateY(0deg)";
         return;
       }
@@ -1556,7 +1592,9 @@
 
     els.shell.addEventListener("pointermove", (e) => {
       if (!dragging) {
-        liquid.setPointer(e.clientX, e.clientY);
+        if (!isReducedMotionActive() && state.mode !== "bubble" && !state.gameMode.active) {
+          liquid.setPointer(e.clientX, e.clientY);
+        }
         return;
       }
       const dx = e.screenX - startScreenX;
@@ -1586,6 +1624,10 @@
         state.winRect.x = snapped.x;
         state.winRect.y = snapped.y;
         queueWindowBounds(state.winRect, SIZES.bubble.r);
+        const a = api();
+        if (a && a.snap_to_edge) {
+          a.snap_to_edge(snapped.edge, snapped.x, snapped.y).catch(() => {});
+        }
       }
 
       if (moved) {
@@ -1777,6 +1819,43 @@
 
   window.__onMediaState = (snap) => applyMediaState(snap);
   window.__onLyricsUpdate = (payload) => applyLyricsUpdate(payload);
+  els.bubbleView.addEventListener("contextmenu", (e) => {
+    if (state.gameMode.active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const a = api();
+    if (a && a.open_context_menu) {
+      a.open_context_menu(e.screenX, e.screenY).catch(() => {});
+    }
+  });
+
+  function applyGameModeState(payload) {
+    if (!payload || typeof payload !== "object") return;
+    const prevActive = Boolean(state.gameMode.active);
+    const active = Boolean(payload.active);
+    state.gameMode = {
+      ...state.gameMode,
+      ...payload,
+      active,
+    };
+    if (els.shell) els.shell.classList.toggle("game-mode", active);
+    syncProgressTimer();
+
+    if (active && !prevActive) {
+      setMode("bubble", false);
+      liquid.setPaused(true);
+    } else if (!active && prevActive) {
+      const target = payload.targetMode || "pill";
+      setMode(target, false);
+      liquid.setPaused(target === "bubble");
+    }
+  }
+
+  window.__onGameMode = (payload) => applyGameModeState(payload);
+  if (reducedMotion && reducedMotion.addEventListener) {
+    reducedMotion.addEventListener("change", () => applyReducedMotionUI());
+  }
+
   window.__onSystemTheme = (theme) => applyTheme(theme);
   window.__onTrayCommand = (cmd) => {
     if (cmd === "mode_pill") setMode("pill");
@@ -1821,8 +1900,22 @@
       if (typeof params.liquidOpacity === "number") window.FluidCloudAPI.setLiquidOpacity(params.liquidOpacity);
       liquid.setParams(params);
     },
+    setIslandMode: (mode, edge, gameMode) => {
+      if (typeof gameMode === "boolean") {
+        applyGameModeState({ active: gameMode, targetMode: mode, edge });
+      } else {
+        setMode(mode, false, edge);
+      }
+    },
+    applyConfig: (cfg) => {
+      if (!cfg || typeof cfg !== "object") return;
+      state.config = { ...state.config, ...cfg };
+      applyConfigToUI();
+    },
     getState: () => ({
       mode: state.mode,
+      gameMode: { ...state.gameMode },
+      reducedMotion: isReducedMotionActive(),
       bgImageMode: state.config.bgImageMode,
       bgOpacity: state.config.bgOpacity,
       liquidOpacity: state.config.liquidOpacity,
@@ -1848,11 +1941,15 @@
         if (p.theme) applyTheme(p.theme);
         if (p.media) applyMediaState(p.media);
         if (p.lyrics) applyLyricsUpdate(p.lyrics);
+        if (p.gameModeStatus) state.bootstrapGameMode = p.gameModeStatus;
       } catch (e) {}
     } else {
       applyConfigToUI();
     }
     setMode("pill", false);
+    if (state.bootstrapGameMode && state.bootstrapGameMode.active) {
+      applyGameModeState({ ...state.bootstrapGameMode });
+    }
     syncVisibility();
     // Safety sync in case any SMTC push is missed
     setInterval(async () => {

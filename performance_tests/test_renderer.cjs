@@ -111,3 +111,28 @@ test('WebGL context loss stops drawing until restoration', () => {
   r.advance(100);
   assert.ok(r.metrics().draws > before);
 });
+
+test('paused renderer cancels frames and clears canvas until resumed', () => {
+  const r = renderer();
+  r.advance(100);
+  r.liquid.setPaused(true);
+  const before = r.metrics().draws;
+  r.advance(5000);
+  assert.equal(r.metrics().draws, before);
+  assert.equal(r.metrics().pending, 0);
+  r.liquid.setPaused(false);
+  r.advance(1000 / 120);
+  assert.equal(r.metrics().draws, before + 1);
+});
+
+test('reducedMotion renders a single static frame and halts loop', () => {
+  const r = renderer();
+  r.liquid.setParams({ reducedMotion: true });
+  const beforeTime = r.liquid.simTime;
+  r.advance(1000 / 120);
+  const afterOneFrame = r.metrics().draws;
+  assert.equal(r.liquid.simTime, beforeTime);
+  r.advance(5000);
+  assert.equal(r.metrics().draws, afterOneFrame);
+  assert.equal(r.metrics().pending, 0);
+});

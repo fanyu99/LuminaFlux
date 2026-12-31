@@ -138,8 +138,15 @@ class SMTCService:
         self._force_cover_refresh = False
         self._refresh_lock: asyncio.Lock | None = None
         self._last_cover_attempt_at = 0.0
+        self._low_power = False
         self._last_snapshot: dict[str, Any] = _empty_snapshot(initial_locked_app_id)
         self._lock = threading.Lock()
+
+    def set_low_power_mode(self, enabled: bool) -> None:
+        was_low = self._low_power
+        self._low_power = bool(enabled)
+        if was_low and not self._low_power:
+            self._schedule_refresh(0.05, include_cover=True)
 
     def get_snapshot(self, include_cover: bool = True, known_cover_hash: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -212,7 +219,7 @@ class SMTCService:
 
         while self._stop_event and not self._stop_event.is_set():
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=8.0 if self._low_power else 1.0)
             except asyncio.TimeoutError:
                 try:
                     await self._refresh_now()
@@ -454,11 +461,14 @@ class SMTCService:
         track_key = (app_id, title, artist, album)
         track_changed = track_key != self._last_track_key
         should_read_cover = (
-            force_cover
-            or track_changed
-            or (
-                not self._last_cover_hash
-                and time.monotonic() - self._last_cover_attempt_at >= 5.0
+            not self._low_power
+            and (
+                force_cover
+                or track_changed
+                or (
+                    not self._last_cover_hash
+                    and time.monotonic() - self._last_cover_attempt_at >= 5.0
+                )
             )
         )
         if should_read_cover:
@@ -475,7 +485,7 @@ class SMTCService:
         if track_changed:
             prev_cover_hash = self._last_cover_hash
             self._last_track_key = track_key
-            if cover_hash == "" or cover_hash == prev_cover_hash:
+            if not self._low_power and (cover_hash == "" or cover_hash == prev_cover_hash):
                 self._schedule_cover_followup((0.2, 0.55, 1.1, 2.0))
         self._last_cover_hash = cover_hash
 
