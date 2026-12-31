@@ -57,7 +57,7 @@ from backend.window_control import (
 
 WINDOW_PAD = 20
 INITIAL_PILL_W = 362 + WINDOW_PAD * 2
-INITIAL_PILL_H = 54 + WINDOW_PAD * 2
+INITIAL_PILL_H = 62 + WINDOW_PAD * 2
 
 
 _BRAND_ICON_DATA_URL: str | None = None
@@ -551,7 +551,7 @@ class FluidCloudApp:
                         configure_floating_window(
                             self.hwnd,
                             is_dark=bool(self.theme.get("isDark", True)),
-                            radius_px=27,
+                            radius_px=31,
                             blur_strength=float(self.config.get("blur", 3.0)),
                             pad_px=WINDOW_PAD,
                         )
@@ -900,7 +900,7 @@ class FluidCloudApp:
             y,
             w,
             h,
-            radius_px=27 if h <= (64 + WINDOW_PAD * 2) else 26,
+            radius_px=31 if h <= (72 + WINDOW_PAD * 2) else 26,
             pad_px=WINDOW_PAD,
         )
         self.config = save_config({"posX": None, "posY": 8})

@@ -198,9 +198,11 @@ body.theme-light .liquid-cloud {
 
 .liquid-cloud.mode-pill {
   width: 362px;
-  height: 54px;
-  border-radius: 27px;
+  height: 62px;
+  border-radius: 31px;
+  cursor: pointer;
 }
+.liquid-cloud.mode-pill:active { cursor: pointer; }
 .liquid-cloud.mode-expanded {
   width: 356px;
   height: auto;
@@ -371,12 +373,34 @@ body.theme-light .icon-btn.active { color: var(--accent-1); }
 
 /* PILL VIEW */
 .pill-view {
-  height: 54px;
-  padding: 0 10px 0 8px;
+  position: relative;
+  height: 62px;
+  padding: 10px 10px 4px 8px;
   display: flex;
   align-items: center;
   gap: 9px;
   transform-style: preserve-3d;
+}
+
+.pill-drag-handle {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 112px;
+  height: 12px;
+  margin: 0;
+  padding-top: 2px;
+  z-index: 25;
+  cursor: grab;
+}
+.pill-drag-handle:active { cursor: grabbing; }
+.pill-drag-handle span {
+  width: 30px;
+  height: 3px;
+}
+.pill-drag-handle:hover span {
+  width: 42px;
 }
 
 .pill-cover-wrap {
@@ -584,6 +608,20 @@ body.theme-light .icon-btn.active { color: var(--accent-1); }
   border: 1px solid var(--border-soft);
   background: rgba(var(--glass-tint-rgb), 0.16);
   padding: 0 10px;
+}
+.lyrics-panel.is-lyrics-morphing {
+  overflow: hidden;
+  transition:
+    height var(--morph-duration) var(--ease-liquid),
+    opacity 420ms var(--ease-liquid),
+    margin-top var(--morph-duration) var(--ease-liquid),
+    border-color 360ms ease;
+}
+.lyrics-panel.is-lyrics-collapsed {
+  height: 0;
+  opacity: 0;
+  margin-top: -10px;
+  border-color: transparent;
 }
 .lyrics-panel::-webkit-scrollbar { width: 3px; }
 .lyrics-panel::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.25); border-radius: 999px; }
@@ -821,5 +859,6 @@ body.theme-light .progress-track { background: rgba(15, 23, 42, 0.16); }
 
 @media (prefers-reduced-motion: reduce) {
   .liquid-cloud.is-morphing { transition: none !important; }
+  .lyrics-panel.is-lyrics-morphing { transition: none !important; }
   .view.view-morph-in { animation: none !important; }
 }

@@ -8,7 +8,7 @@
   const MORPH_DURATION_MS = 650;
   const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
   const SIZES = {
-    pill: { w: 362, h: 54, r: 27 },
+    pill: { w: 362, h: 62, r: 31 },
     cardBase: { w: 356, h: 218, r: 26 },
     bubble: { w: 60, h: 60, r: 30 },
   };
@@ -24,6 +24,7 @@
     bgImageEl: document.getElementById("bgImageEl"),
     canvas: document.getElementById("glCanvas"),
     pillView: document.getElementById("pillView"),
+    pillDragHandle: document.getElementById("pillDragHandle"),
     cardView: document.getElementById("cardView"),
     bubbleView: document.getElementById("bubbleView"),
 
@@ -791,12 +792,149 @@
     }
     state.isMorphing = false;
     els.shell.classList.remove("is-morphing", "is-morph-init");
+    if (els.lyricsPanel) {
+      els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
+      els.lyricsPanel.classList.toggle("hidden", !state.config.showLyricsPanel);
+    }
     clearMorphInlineStyles();
     clearViewMorphClasses();
     if (applyTargetBounds && state.morphTargetRect) {
       state.winRect = { ...state.morphTargetRect };
       queueWindowBounds(state.winRect, state.morphTargetRadius);
     }
+  }
+
+  function animateLyricsPanelToggle(show) {
+    if (state.mode !== "expanded" || reducedMotion.matches) {
+      cancelActiveMorph(false);
+      els.lyricsPanel.classList.toggle("hidden", !show);
+      syncWindowSizeAnchoredCenter();
+      if (show) {
+        state.activeLyricIdx = -1;
+        updateLiveProgressAndLyrics();
+        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
+        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+      }
+      return;
+    }
+
+    // 1. Capture current shell geometry BEFORE changing lyrics panel
+    const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
+    const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
+    const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
+    const curLeft = parseFloat(getComputedStyle(els.shell).left) || 0;
+    const curTop = parseFloat(getComputedStyle(els.shell).top) || 0;
+    const fromCx = state.winRect.x + state.winRect.w / 2 + curLeft;
+    const fromWinW = Math.round(fromShellW + PAD * 2);
+    const fromWinH = Math.round(fromShellH + PAD * 2);
+    const fromWinRect = {
+      x: Math.round(fromCx - fromWinW / 2),
+      y: Math.round(state.winRect.y + curTop),
+      w: fromWinW,
+      h: fromWinH,
+    };
+
+    // 2. Cancel previous morph timer
+    const token = ++state.morphToken;
+    if (state.morphSettleTimer !== null) {
+      clearTimeout(state.morphSettleTimer);
+      state.morphSettleTimer = null;
+    }
+    clearViewMorphClasses();
+
+    // 3. Measure target card height with final lyrics visibility
+    els.shell.classList.add("is-morph-init");
+    els.shell.classList.remove("is-morphing");
+    els.shell.style.height = "";
+    els.shell.style.left = "";
+    els.shell.style.top = "";
+    els.shell.style.width = `${SIZES.cardBase.w}px`;
+    els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
+    els.lyricsPanel.classList.toggle("hidden", !show);
+    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode("expanded", fromWinRect);
+
+    // 4. Compute union envelope & initial atomic clip rect
+    const envLeft = Math.min(fromWinRect.x, toWinRect.x);
+    const envTop = Math.min(fromWinRect.y, toWinRect.y);
+    const envRight = Math.max(fromWinRect.x + fromWinRect.w, toWinRect.x + toWinRect.w);
+    const envBottom = Math.max(fromWinRect.y + fromWinRect.h, toWinRect.y + toWinRect.h);
+    const envWinRect = {
+      x: Math.round(envLeft),
+      y: Math.round(envTop),
+      w: Math.round(envRight - envLeft),
+      h: Math.round(envBottom - envTop),
+    };
+    const envCx = envWinRect.x + envWinRect.w / 2;
+    const fromLeft = (fromWinRect.x + fromWinRect.w / 2) - envCx;
+    const fromTop = fromWinRect.y - envWinRect.y;
+    const toLeft = (toWinRect.x + toWinRect.w / 2) - envCx;
+    const toTop = toWinRect.y - envWinRect.y;
+    const clipX = (fromWinRect.x - envWinRect.x) + PAD;
+    const clipY = (fromWinRect.y - envWinRect.y) + PAD;
+    const initClip = [clipX, clipY, fromShellW, fromShellH];
+
+    // 5. Resize native window once to envelope with atomic clip
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+
+    // 6. Keep lyrics panel visible during both expand and collapse animations
+    els.lyricsPanel.classList.remove("hidden");
+    els.lyricsPanel.classList.toggle("is-lyrics-collapsed", show);
+
+    // 7. Apply `from` inline styles, force reflow, then enable morph transitions
+    els.shell.style.width = `${fromShellW}px`;
+    els.shell.style.height = `${fromShellH}px`;
+    els.shell.style.borderRadius = `${fromRadius}px`;
+    els.shell.style.left = `${fromLeft}px`;
+    els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+    els.shell.classList.remove("is-morph-init");
+    els.shell.classList.add("is-morphing");
+    els.lyricsPanel.classList.add("is-lyrics-morphing");
+
+    // 8. Drive WebGL2 & backdrop clip tracking at ~60Hz during morph
+    liquid.invalidate(MORPH_DURATION_MS + 40);
+    syncBackgroundLayers();
+    if (show) {
+      state.activeLyricIdx = -1;
+      updateLiveProgressAndLyrics();
+    }
+
+    // 9. Animate to target geometry on next frame
+    requestAnimationFrame(() => {
+      if (token !== state.morphToken) return;
+      els.shell.style.width = `${toShellW}px`;
+      els.shell.style.height = `${toShellH}px`;
+      els.shell.style.borderRadius = `${toR}px`;
+      els.shell.style.left = `${toLeft}px`;
+      els.shell.style.top = `${toTop}px`;
+      els.lyricsPanel.classList.toggle("is-lyrics-collapsed", !show);
+    });
+
+    // 10. Settle native window back to tight target bounds
+    state.morphSettleTimer = setTimeout(async () => {
+      if (token !== state.morphToken) return;
+      state.morphSettleTimer = null;
+      state.winRect = { ...toWinRect };
+      await queueWindowBounds(toWinRect, toR);
+      if (token !== state.morphToken) return;
+      state.isMorphing = false;
+      els.shell.classList.add("is-morph-init");
+      els.shell.classList.remove("is-morphing");
+      els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
+      els.lyricsPanel.classList.toggle("hidden", !show);
+      clearMorphInlineStyles();
+      requestAnimationFrame(() => {
+        if (token !== state.morphToken) return;
+        els.shell.classList.remove("is-morph-init");
+        liquid.resize();
+        layoutBgImage();
+        if (show) scrollActiveLyricToCenter(true);
+      });
+    }, MORPH_DURATION_MS + 40);
   }
 
   function computeTargetRectForMode(mode, anchorWinRect) {
@@ -1366,10 +1504,11 @@
     });
   }
 
-  // Native desktop dragging (no drag-induced grating/slosh effects)
+  // Native desktop dragging (explicit top handle for pill & card; no drag-induced grating/slosh effects)
   (function setupDragging() {
     let dragging = false;
     let moved = false;
+    let dragThreshold = 8;
     let startScreenX = 0;
     let startScreenY = 0;
     let startWinX = 0;
@@ -1387,8 +1526,16 @@
       queueWindowBounds(state.winRect, currentRadius());
     }
 
+    if (els.pillDragHandle) {
+      els.pillDragHandle.addEventListener("pointerenter", () => {
+        clearTimeout(state.hoverExpandTimer);
+      });
+    }
+
     els.shell.addEventListener("pointerdown", (e) => {
       if (e.target.closest("button, input, label, .header-actions, .source-pill, .lyrics-panel, .popover")) return;
+      // In pill mode, ONLY allow dragging from the explicit top drag handle
+      if (state.mode === "pill" && !e.target.closest("#pillDragHandle")) return;
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
       if (state.mode === "expanded" && !e.target.closest("#cardDragHandle, .card-header")) return;
 
@@ -1396,6 +1543,7 @@
       dragging = true;
       state.isDragging = true;
       moved = false;
+      dragThreshold = e.target.closest("#pillDragHandle, #cardDragHandle") ? 3 : 8;
       clearTimeout(state.hoverExpandTimer);
       clearTimeout(state.idleCollapseTimer);
 
@@ -1414,7 +1562,7 @@
       const dx = e.screenX - startScreenX;
       const dy = e.screenY - startScreenY;
 
-      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
+      if (Math.abs(dx) > dragThreshold || Math.abs(dy) > dragThreshold) moved = true;
       if (!moved) return;
 
       pendingMove = clampWindowBounds(startWinX + dx, startWinY + dy, state.winRect.w, state.winRect.h);
@@ -1427,7 +1575,7 @@
       state.isDragging = false;
       if (pendingMove) flushMove();
 
-      if (!moved && (state.mode === "pill" || state.mode === "bubble")) {
+      if (!moved && state.mode === "bubble") {
         setMode("expanded");
         return;
       }
@@ -1449,6 +1597,13 @@
     els.shell.addEventListener("pointerup", endDrag);
     els.shell.addEventListener("pointercancel", endDrag);
   })();
+
+  // Clean click-to-expand on pill body (outside drag handle and buttons)
+  els.pillView.addEventListener("click", (e) => {
+    if (state.mode !== "pill" || state.isDragging) return;
+    if (e.target.closest("button, input, label, #pillDragHandle")) return;
+    setMode("expanded");
+  });
 
   // Control actions
   async function handlePlayPause(e) {
@@ -1521,14 +1676,7 @@
     const show = !state.config.showLyricsPanel;
     persistConfig({ showLyricsPanel: show });
     els.lyricsToggleBtn.classList.toggle("active", show);
-    els.lyricsPanel.classList.toggle("hidden", !show);
-    syncWindowSizeAnchoredCenter();
-    if (show) {
-      state.activeLyricIdx = -1;
-      updateLiveProgressAndLyrics();
-      requestAnimationFrame(() => scrollActiveLyricToCenter(true));
-      requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
-    }
+    animateLyricsPanelToggle(show);
   });
 
   els.sourceBtn.addEventListener("click", (e) => {
