@@ -108,7 +108,7 @@ class TrayController:
             pystray.MenuItem("展开卡片", lambda *_: self._on_command("mode_expanded")),
             pystray.MenuItem("贴边迷你球", lambda *_: self._on_command("mode_bubble")),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("外观设置", lambda *_: self._on_command("open_settings")),
+            pystray.MenuItem("设置", lambda *_: self._on_command("open_settings")),
             pystray.MenuItem(_open_app_label, lambda *_: self._on_command("open_app")),
             pystray.MenuItem("重置位置到顶部居中", lambda *_: self._on_command("reset_position")),
             pystray.MenuItem(

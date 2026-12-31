@@ -22,8 +22,9 @@ _CONFIG_LOCK = threading.Lock()
 _MIGRATED = False
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "themeMode": "plasma",    # "plasma" | "adaptive" | "system"
-    "glassAlpha": 0.78,       # legacy alias synced with liquidOpacity (0.0 .. 1.0)
+    "appearanceMode": "system", # "system" | "dark" | "light"
+    "themeMode": "plasma",      # "plasma" | "adaptive" | "system"
+    "glassAlpha": 0.78,         # legacy alias synced with liquidOpacity (0.0 .. 1.0)
     "liquidOpacity": 0.78,    # 0.0 .. 1.0
     "bgOpacity": 0.45,        # 0.0 .. 1.0
     "bgImageMode": "none",    # "none" | "custom" | "cover"
@@ -226,6 +227,9 @@ def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     if raw_dict:
         cfg.update(raw_dict)
 
+    appearance_mode = str(cfg.get("appearanceMode", "system"))
+    cfg["appearanceMode"] = appearance_mode if appearance_mode in {"system", "dark", "light"} else "system"
+
     theme_mode = str(cfg.get("themeMode", "plasma"))
     cfg["themeMode"] = theme_mode if theme_mode in {"plasma", "adaptive", "system"} else "plasma"
 
@@ -303,6 +307,37 @@ def save_config(updates: dict[str, Any]) -> dict[str, Any]:
         if isinstance(updates, dict):
             current.update(updates)
         normalized = normalize_config(current)
+        path = get_config_path()
+        tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        payload = json.dumps(normalized, ensure_ascii=False, indent=2)
+        for attempt in range(4):
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                time.sleep(0.03 * (attempt + 1))
+                if attempt == 3:
+                    try:
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(payload)
+                    except Exception:
+                        pass
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+        return normalized
+
+
+def reset_config() -> dict[str, Any]:
+    with _CONFIG_LOCK:
+        current = _load_config_unlocked()
+        clear_custom_background_image(current.get("bgImagePath", ""))
+        normalized = normalize_config(dict(DEFAULT_CONFIG))
         path = get_config_path()
         tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         payload = json.dumps(normalized, ensure_ascii=False, indent=2)
