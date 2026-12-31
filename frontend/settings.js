@@ -1,0 +1,1172 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const root = document.documentElement;
+const windowShell = $("windowShell");
+const lightSystem = matchMedia("(prefers-color-scheme: light)");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+
+const api = () => (window.pywebview && window.pywebview.api ? window.pywebview.api : null);
+
+/* ---------- Palettes (Normalized 0..1 RGB for WebGL2 + CSS) ---------- */
+const PLASMA_DARK = {
+  base: [0.08, 0.02, 0.08],
+  primary: [1.00, 0.22, 0.58],
+  secondary: [1.00, 0.62, 0.12],
+  accent: [0.48, 0.18, 1.00],
+};
+const PLASMA_LIGHT = {
+  base: [1.00, 0.94, 0.96],
+  primary: [1.00, 0.54, 0.71],
+  secondary: [0.72, 0.82, 1.00],
+  accent: [0.84, 0.71, 1.00],
+};
+const SYSTEM_DARK = {
+  base: [0.03, 0.05, 0.10],
+  primary: [0.15, 0.58, 0.96],
+  secondary: [0.42, 0.78, 0.99],
+  accent: [0.35, 0.42, 0.92],
+};
+const SYSTEM_LIGHT = {
+  base: [0.97, 0.96, 1.00],
+  primary: [0.55, 0.74, 0.98],
+  secondary: [0.68, 0.88, 0.98],
+  accent: [0.78, 0.72, 0.98],
+};
+
+const rgb01ToCss = (c) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
+const rgb01ToTriplet = (c) => `${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}`;
+
+function hslToRgb01(h, s, l) {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => {
+    const k = (n + h * 12) % 12;
+    return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  return [f(0), f(8), f(4)];
+}
+
+/* ---------- Optical Sliders (aligned with backend/config.py) ---------- */
+const OPTICS_META = [
+  ["bgOpacity", "底图不透明度", 0, 100, 1, 45, "%"],
+  ["liquidOpacity", "玻璃不透明度", 0, 100, 1, 78, "%"],
+  ["blur", "背景模糊", 1, 20, 0.5, 3.0, " px"],
+  ["liquidSpeed", "流体流速", 0.05, 1.8, 0.05, 0.55, ""],
+  ["refract", "折射深度", 0.1, 1.5, 0.05, 0.65, ""],
+  ["dispersion", "色散强度", 0, 2, 0.05, 0.8, ""],
+  ["gloss", "高光反射", 0.2, 2, 0.05, 1.15, ""],
+  ["frost", "磨砂质感", 0, 0.8, 0.02, 0.28, ""],
+];
+
+function makeCoverDataUrl(c1, c2, c3) {
+  const cv = document.createElement("canvas");
+  cv.width = 240;
+  cv.height = 180;
+  const ctx = cv.getContext("2d");
+  const g = ctx.createLinearGradient(0, 0, 240, 180);
+  g.addColorStop(0, c1);
+  g.addColorStop(0.55, c2);
+  g.addColorStop(1, c3);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 240, 180);
+  ctx.strokeStyle = "rgba(255,255,255,0.45)";
+  ctx.lineWidth = 2;
+  for (const r of [24, 42, 60]) {
+    ctx.beginPath();
+    ctx.ellipse(120, 90, r * 1.35, r, -0.45, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  return cv.toDataURL("image/png");
+}
+
+const DEMO_COVERS = [
+  {
+    id: "aurora",
+    name: "熔岩星云",
+    title: "极光漫游",
+    artist: "LuminaFlux · 液态声景",
+    source: "QQ音乐",
+    positionSec: 102,
+    durationSec: 236,
+    lyrics: [
+      "晚风掠过透明的窗沿",
+      "霓虹在云层边缘轻轻晕开",
+      "流光在指尖折射出星海的轮廓",
+      "时间慢成一帧温柔的涟漪",
+      "把这一刻收进悬浮的梦里",
+    ],
+    src: makeCoverDataUrl("#ec4899", "#f97316", "#7c3aed"),
+  },
+  {
+    id: "emerald",
+    name: "晨雾翡翠",
+    title: "晨雾微光",
+    artist: "LuminaFlux · 自然采样",
+    source: "QQ音乐",
+    positionSec: 84,
+    durationSec: 215,
+    lyrics: [
+      "薄雾穿过安静的松林",
+      "第一缕微光落在露水上",
+      "呼吸里都是潮湿而清澈的青草香",
+      "远处的钟声轻轻敲醒清晨",
+      "让心绪随波纹缓缓扩散",
+    ],
+    src: makeCoverDataUrl("#0f766e", "#22c55e", "#38bdf8"),
+  },
+  {
+    id: "amber",
+    name: "深空蔚蓝",
+    title: "深空航线",
+    artist: "LuminaFlux · 星际电台",
+    source: "Edge 浏览器",
+    positionSec: 128,
+    durationSec: 254,
+    lyrics: [
+      "信号穿过寂静的轨道",
+      "舷窗外是缓缓旋转的蓝色弧线",
+      "失重的光点漂浮在无垠星海之间",
+      "每一段旋律都指向未来的坐标",
+      "我们在微光中继续向深空航行",
+    ],
+    src: makeCoverDataUrl("#1d4ed8", "#06b6d4", "#8b5cf6"),
+  },
+];
+
+const DEFAULT_CONFIG = {
+  appearanceMode: "system",
+  themeMode: "plasma",
+  glassAlpha: 0.78,
+  liquidOpacity: 0.78,
+  bgOpacity: 0.45,
+  bgImageMode: "none",
+  bgImagePath: "",
+  bgRoiPill: { cx: 0.5, cy: 0.5, zoom: 1.0 },
+  bgRoiCard: { cx: 0.5, cy: 0.5, zoom: 1.0 },
+  blur: 3.0,
+  liquidDynamic: true,
+  liquidSpeed: 0.55,
+  refract: 0.65,
+  dispersion: 0.80,
+  gloss: 1.15,
+  frost: 0.28,
+  pinned: false,
+  showLyricsPanel: false,
+  hoverExpand: true,
+  floatEnabled: true,
+  posX: null,
+  posY: 10,
+  preferredAppId: null,
+};
+
+const state = {
+  config: {
+    ...DEFAULT_CONFIG,
+    bgRoiPill: { ...DEFAULT_CONFIG.bgRoiPill },
+    bgRoiCard: { ...DEFAULT_CONFIG.bgRoiCard },
+  },
+  customBgDataUrl: "",
+  customBgObjectUrl: "",
+  autoStart: false,
+  systemTheme: null,
+  media: null,
+  coverColors: null,
+  activeCoverId: DEMO_COVERS[0].id,
+  useDemoCover: false,
+  activeTab: "appearance",
+  previewMode: "card",
+  previewLyricsOpen: true,
+  roiTarget: "card",
+  pendingConfig: {},
+  saveTimer: null,
+  saveInFlight: false,
+  toastTimer: null,
+  bootstrapStarted: false,
+};
+
+function normalizeRoi(roi) {
+  if (!roi || typeof roi !== "object") return { cx: 0.5, cy: 0.5, zoom: 1.0 };
+  return {
+    cx: clamp(Number(roi.cx) || 0.5, 0, 1),
+    cy: clamp(Number(roi.cy) || 0.5, 0, 1),
+    zoom: clamp(Number(roi.zoom) || 1.0, 1, 4),
+  };
+}
+
+function getEffectiveIsDark() {
+  const m = state.config.appearanceMode || "system";
+  if (m === "light") return false;
+  if (m === "dark") return true;
+  return state.systemTheme ? Boolean(state.systemTheme.isDark) : !lightSystem.matches;
+}
+
+function resolveSystemPalette(isDark) {
+  if (!isDark) return SYSTEM_LIGHT;
+  const sys = state.systemTheme;
+  if (!sys) return SYSTEM_DARK;
+  return {
+    base: Array.isArray(sys.bg) ? sys.bg : SYSTEM_DARK.base,
+    primary: Array.isArray(sys.c1) ? sys.c1 : SYSTEM_DARK.primary,
+    secondary: Array.isArray(sys.c2) ? sys.c2 : SYSTEM_DARK.secondary,
+    accent: Array.isArray(sys.c3) ? sys.c3 : SYSTEM_DARK.accent,
+  };
+}
+
+function getActiveCoverSrc() {
+  if (!state.useDemoCover && state.media && state.media.connected && state.media.cover) {
+    return state.media.cover;
+  }
+  const demo = DEMO_COVERS.find((c) => c.id === state.activeCoverId) || DEMO_COVERS[0];
+  return demo.src;
+}
+
+/* ---------- Toast & Config Persistence ---------- */
+function announce(msg) {
+  $("toast").textContent = msg;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { $("toast").textContent = ""; }, 2200);
+}
+
+function updateJsonPreview() {
+  $("configJsonPreview").textContent = JSON.stringify(state.config, null, 2);
+}
+
+function persistConfig(partial, immediate = false) {
+  Object.assign(state.config, partial);
+  if (typeof partial.liquidOpacity === "number") {
+    state.config.glassAlpha = partial.liquidOpacity;
+  }
+  updateJsonPreview();
+
+  const a = api();
+  if (!a || !a.update_config) return;
+
+  Object.assign(state.pendingConfig, partial);
+  const flush = async () => {
+    state.saveTimer = null;
+    if (state.saveInFlight) return;
+    state.saveInFlight = true;
+    try {
+      while (Object.keys(state.pendingConfig).length > 0) {
+        const batch = state.pendingConfig;
+        state.pendingConfig = {};
+        try {
+          await a.update_config(batch);
+        } catch {}
+      }
+    } finally {
+      state.saveInFlight = false;
+      if (Object.keys(state.pendingConfig).length > 0 && state.saveTimer === null) {
+        state.saveTimer = setTimeout(flush, 0);
+      }
+    }
+  };
+
+  clearTimeout(state.saveTimer);
+  if (immediate) flush();
+  else state.saveTimer = setTimeout(flush, 180);
+}
+
+/* ---------- Fine-Grained Window Dragging on Titlebar ---------- */
+(() => {
+  const titlebar = $("titlebar");
+  const DRAG_THRESHOLD = 4;
+  let dragging = false;
+  let dragActive = false;
+  let pointerId = null;
+  let startX = 0;
+  let startY = 0;
+  let beginPromise = null;
+  let moveInFlight = false;
+  let moveRaf = 0;
+
+  const isNoDragTarget = (target) =>
+    Boolean(target && target.closest('button, a, input, select, textarea, label, [data-no-drag], .titlebar-actions'));
+
+  function flushDragMove() {
+    moveRaf = 0;
+    if (!dragging || !dragActive || moveInFlight) return;
+    const a = api();
+    if (!a || !a.drag_settings_move) return;
+    moveInFlight = true;
+    const run = async () => {
+      try {
+        if (beginPromise) await beginPromise;
+        if (dragging && dragActive) await a.drag_settings_move();
+      } catch {} finally {
+        moveInFlight = false;
+      }
+    };
+    run();
+  }
+
+  function finishDrag() {
+    if (!dragging) return;
+    dragging = false;
+    dragActive = false;
+    pointerId = null;
+    if (moveRaf) {
+      cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+    }
+    document.body.classList.remove("is-dragging");
+    const a = api();
+    if (a && a.end_settings_drag) {
+      a.end_settings_drag().catch(() => {});
+    }
+  }
+
+  titlebar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || isNoDragTarget(e.target)) return;
+    const a = api();
+    if (!a || !a.begin_settings_drag) return;
+    dragging = true;
+    dragActive = false;
+    pointerId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    try { titlebar.setPointerCapture(e.pointerId); } catch {}
+    beginPromise = a.begin_settings_drag().catch(() => false);
+  });
+
+  titlebar.addEventListener("pointermove", (e) => {
+    if (!dragging || e.pointerId !== pointerId) return;
+    if (!dragActive) {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD) return;
+      dragActive = true;
+      document.body.classList.add("is-dragging");
+    }
+    if (!moveRaf) moveRaf = requestAnimationFrame(flushDragMove);
+  });
+
+  titlebar.addEventListener("pointerup", (e) => {
+    if (e.pointerId === pointerId) finishDrag();
+  });
+  titlebar.addEventListener("pointercancel", (e) => {
+    if (e.pointerId === pointerId) finishDrag();
+  });
+  titlebar.addEventListener("lostpointercapture", finishDrag);
+})();
+
+/* ---------- Pointer Tracking for Preview 3D Tilt ---------- */
+
+const previewStage = $("previewStage");
+const stage3d = $("stage3d");
+const miniIslandEl = $("miniIsland");
+const miniGlCanvas = $("miniGlCanvas");
+const miniLiquid = window.LiquidGL && miniGlCanvas && miniIslandEl
+  ? new window.LiquidGL(miniGlCanvas, miniIslandEl)
+  : null;
+if (miniLiquid && miniLiquid.gl) {
+  miniIslandEl.classList.add("has-gl");
+}
+
+previewStage.addEventListener("pointermove", (e) => {
+  if (miniLiquid) miniLiquid.setPointer(e.clientX, e.clientY);
+  if (!state.config.floatEnabled || reducedMotion.matches) return;
+  const r = previewStage.getBoundingClientRect();
+  const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+  const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
+  const MAX_TILT = 5;
+  stage3d.style.transform = `rotateX(${(-ny * MAX_TILT).toFixed(2)}deg) rotateY(${(nx * MAX_TILT).toFixed(2)}deg)`;
+});
+previewStage.addEventListener("pointerleave", () => {
+  if (miniLiquid) miniLiquid.resetPointer();
+  stage3d.style.transform = "rotateX(0deg) rotateY(0deg)";
+});
+
+document.addEventListener("visibilitychange", () => {
+  root.classList.toggle("app-hidden", document.hidden);
+  if (miniLiquid) miniLiquid.setVisible(!document.hidden);
+});
+
+/* ---------- Viscous Sliding Nav Pill & Collapsible Sidebar ---------- */
+function moveNavPill() {
+  const pill = $("navLiquidPill");
+  const activeBtn = $("navList").querySelector(`.nav-btn[data-tab="${state.activeTab}"]`);
+  if (!pill || !activeBtn) return;
+  pill.style.width = activeBtn.offsetWidth + "px";
+  pill.style.height = activeBtn.offsetHeight + "px";
+  pill.style.transform = `translate3d(${activeBtn.offsetLeft}px, ${activeBtn.offsetTop}px, 0)`;
+}
+
+function switchTab(nextTab) {
+  state.activeTab = nextTab;
+  for (const btn of document.querySelectorAll(".nav-btn[data-tab]")) {
+    btn.setAttribute("aria-selected", String(btn.dataset.tab === nextTab));
+  }
+  for (const sec of document.querySelectorAll(".tab-panel")) {
+    sec.hidden = sec.id !== "panel-" + nextTab;
+  }
+  moveNavPill();
+  if (nextTab === "appearance") drawRoi();
+  $("contentScroll").scrollTop = 0;
+}
+
+for (const btn of document.querySelectorAll(".nav-btn[data-tab]")) {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+}
+
+let sidebarCollapsed = false;
+try {
+  sidebarCollapsed = localStorage.getItem("luminaflux.settings.sidebarCollapsed") === "1";
+} catch {}
+
+function applySidebarState(collapsed, silent = false) {
+  sidebarCollapsed = collapsed;
+  $("workspace").classList.toggle("sidebar-collapsed", collapsed);
+  const btn = $("toggleSidebarBtn");
+  btn.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "显示侧边栏" : "隐藏侧边栏";
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+  $("sidebarNav").setAttribute("aria-hidden", String(collapsed));
+  try { localStorage.setItem("luminaflux.settings.sidebarCollapsed", collapsed ? "1" : "0"); } catch {}
+  if (!collapsed) {
+    requestAnimationFrame(moveNavPill);
+    setTimeout(moveNavPill, 540);
+  }
+  if (state.activeTab === "appearance") {
+    setTimeout(() => { drawRoi(); drawPreviewBg(); }, 540);
+  }
+  if (!silent) announce(collapsed ? "已隐藏侧边栏" : "已显示侧边栏");
+}
+
+$("toggleSidebarBtn").addEventListener("click", () => applySidebarState(!sidebarCollapsed));
+
+$("quickThemeBtn").addEventListener("click", () => {
+  const currentlyLight = root.dataset.theme === "light";
+  const next = currentlyLight ? "dark" : "light";
+  $("selAppearance").value = next;
+  persistConfig({ appearanceMode: next }, true);
+  applyAppearanceVisuals();
+  announce(currentlyLight ? "已切换为深色流体" : "已切换为浅色空气");
+});
+
+function closeSettings() {
+  const a = api();
+  if (a && a.close_settings_window) {
+    a.close_settings_window().catch(() => {});
+  } else {
+    announce("桌面模式下将关闭并销毁独立设置窗口，释放内存");
+  }
+}
+
+$("closeWinBtn").addEventListener("click", closeSettings);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeSettings();
+});
+
+/* ---------- 48x48 Cover Color Extraction ---------- */
+function toHsl(r, g, b) {
+  const rgb = [r, g, b].map((v) => v / 255);
+  const [red, green, blue] = rgb;
+  const max = Math.max(...rgb);
+  const min = Math.min(...rgb);
+  const d = max - min;
+  const l = (max + min) / 2;
+  if (!d) return [0, 0, l];
+  const h = max === red ? (green - blue) / d : max === green ? 2 + (blue - red) / d : 4 + (red - green) / d;
+  return [((h / 6) + 1) % 1, d / (1 - Math.abs(2 * l - 1)), l];
+}
+
+function paletteFromPixels(pixels) {
+  const buckets = Array.from({ length: 12 }, () => ({ w: 0, h: 0, s: 0 }));
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < 128) continue;
+    const [h, s, l] = toHsl(pixels[i], pixels[i + 1], pixels[i + 2]);
+    if (l < 0.08 || l > 0.94 || s < 0.12) continue;
+    const w = 0.1 + s * s;
+    const b = buckets[Math.floor(h * 12) % 12];
+    b.w += w;
+    b.h += h * w;
+    b.s += s * w;
+  }
+  const ranked = buckets.filter((b) => b.w > 0).sort((a, b) => b.w - a.w).map((b) => [b.h / b.w, b.s / b.w]);
+  if (!ranked.length) return null;
+  const dist = (a, b) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
+  const [h, s] = ranked[0];
+  const [h2, s2] = ranked.find(([c]) => dist(c, h) > 0.14) || [(h + 0.18) % 1, 0.85];
+  const [h3] = ranked.find(([c]) => dist(c, h) > 0.12 && dist(c, h2) > 0.12) || [(h2 + 0.12) % 1];
+  return {
+    dark: {
+      base: hslToRgb01(h, 0.48, 0.065),
+      primary: hslToRgb01(h, clamp(s * 1.25, 0.68, 0.98), 0.58),
+      secondary: hslToRgb01(h2, clamp(s2 * 1.20, 0.65, 0.96), 0.53),
+      accent: hslToRgb01(h3, 0.80, 0.62),
+    },
+    light: {
+      base: hslToRgb01(h, 0.65, 0.96),
+      primary: hslToRgb01(h, 0.66, 0.78),
+      secondary: hslToRgb01(h2, 0.62, 0.82),
+      accent: hslToRgb01(h3, 0.65, 0.86),
+    },
+  };
+}
+
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function renderMiniLyrics(lines, activeIdx = 2) {
+  const box = $("miniLyricsContent");
+  if (!box) return;
+  box.replaceChildren();
+  lines.forEach((text, i) => {
+    const line = document.createElement("div");
+    line.className = "mini-lyric-line" + (i === activeIdx ? " active" : "");
+    line.textContent = text;
+    box.append(line);
+  });
+}
+
+async function sampleActiveCover() {
+  const src = getActiveCoverSrc();
+  const isLive = !state.useDemoCover && state.media && state.media.connected && state.media.title;
+  const demo = DEMO_COVERS.find((c) => c.id === state.activeCoverId) || DEMO_COVERS[0];
+
+  for (const img of document.querySelectorAll("[data-demo-cover]")) {
+    img.src = src;
+  }
+  const title = isLive ? state.media.title : demo.title;
+  const sub = isLive
+    ? ([state.media.artist, state.media.album].filter(Boolean).join(" · ") || state.media.appName || "LuminaFlux")
+    : demo.artist;
+  const sourceName = isLive ? (state.media.appName || "系统媒体") : demo.source;
+  const posSec = isLive ? (Number(state.media.position) || 0) : demo.positionSec;
+  const durSec = isLive ? (Number(state.media.duration) || 0) : demo.durationSec;
+  const lyricLines = demo.lyrics;
+  const activeLine = lyricLines[2] || "";
+
+  $("miniSongTitle").textContent = title;
+  $("miniSongLine").textContent = sub;
+  $("miniCardTitle").textContent = title;
+  $("miniCardSub").textContent = sub;
+  $("miniCardInlineLyric").textContent = activeLine;
+  $("miniSourceName").textContent = sourceName;
+  renderMiniLyrics(lyricLines, 2);
+
+  if (durSec > 0) {
+    const pct = clamp((posSec / durSec) * 100, 0, 100);
+    $("miniProgressFill").style.width = pct.toFixed(1) + "%";
+    $("miniTimeCurrent").textContent = formatTime(posSec);
+    $("miniTimeDuration").textContent = formatTime(durSec);
+  } else {
+    $("miniProgressFill").style.width = "44%";
+    $("miniTimeCurrent").textContent = "01:42";
+    $("miniTimeDuration").textContent = "03:56";
+  }
+
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.src = src;
+  try {
+    await img.decode();
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 48;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, 48, 48);
+    state.coverColors = paletteFromPixels(ctx.getImageData(0, 0, 48, 48).data);
+  } catch {
+    state.coverColors = null;
+  }
+  applyAppearanceVisuals();
+  syncPreviewBackground();
+}
+
+/* ---------- Appearance & Optics ---------- */
+function applyAppearanceVisuals() {
+  const c = state.config;
+  const isDark = getEffectiveIsDark();
+  root.dataset.theme = isDark ? "dark" : "light";
+
+  const dot = $("paletteDot");
+  dot.className = "palette-dot " + (c.themeMode === "adaptive" ? "dot-adaptive" : c.themeMode === "system" ? "dot-system" : "dot-plasma");
+
+  const activePalette = c.themeMode === "adaptive" && state.coverColors
+    ? state.coverColors[isDark ? "dark" : "light"]
+    : c.themeMode === "system"
+      ? resolveSystemPalette(isDark)
+      : (isDark ? PLASMA_DARK : PLASMA_LIGHT);
+
+  root.style.setProperty("--base", rgb01ToCss(activePalette.base));
+  root.style.setProperty("--primary", rgb01ToCss(activePalette.primary));
+  root.style.setProperty("--secondary", rgb01ToCss(activePalette.secondary));
+  root.style.setProperty("--accent", rgb01ToCss(activePalette.accent));
+  root.style.setProperty("--accent-1-rgb", rgb01ToTriplet(activePalette.primary));
+  root.style.setProperty("--accent-2-rgb", rgb01ToTriplet(activePalette.secondary));
+  root.style.setProperty("--accent-3-rgb", rgb01ToTriplet(activePalette.accent));
+
+  root.style.setProperty("--image-alpha", c.bgOpacity);
+  root.style.setProperty("--liquid-alpha", c.liquidOpacity);
+  // Keep settings shell visibly glassy even at low desktop acrylic blur values (e.g. 3px)
+  root.style.setProperty("--blur", Math.max(12, c.blur) + "px");
+  root.style.setProperty("--flow-duration", (6.6 / Math.max(0.05, c.liquidSpeed)).toFixed(2) + "s");
+  root.style.setProperty("--field-size", (115 + c.refract * 69).toFixed(0) + "% 160%");
+  root.style.setProperty("--dispersion", (c.dispersion * 2.5).toFixed(2) + "px");
+  root.style.setProperty("--gloss-alpha", clamp(c.gloss * 0.24, 0, 0.56).toFixed(2));
+  root.style.setProperty("--frost", c.frost);
+
+  const dyn = Boolean(c.liquidDynamic) && !reducedMotion.matches && c.liquidOpacity > 0;
+  $("miniIsland").classList.toggle("is-dynamic", dyn && state.previewMode !== "bubble");
+  $("miniIsland").classList.toggle("is-floating", Boolean(c.floatEnabled) && !reducedMotion.matches);
+
+  if (miniLiquid) {
+    miniLiquid.setPalette(activePalette);
+    miniLiquid.setParams({
+      liquidOpacity: c.liquidOpacity,
+      glassAlpha: c.liquidOpacity,
+      liquidSpeed: c.liquidSpeed,
+      refract: c.refract,
+      dispersion: c.dispersion,
+      gloss: c.gloss,
+      frost: c.frost,
+      liquidDynamic: Boolean(c.liquidDynamic) && !reducedMotion.matches,
+      mode: state.previewMode,
+    });
+  }
+}
+
+function buildOpticsControls() {
+  const grid = $("opticsGrid");
+  grid.replaceChildren();
+  for (const [key, label, min, max, step, , unit] of OPTICS_META) {
+    const row = document.createElement("label");
+    row.className = "range-row";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "range-name";
+    nameSpan.textContent = label;
+    const out = document.createElement("output");
+    const input = document.createElement("input");
+    input.type = "range";
+    input.id = "opt-" + key;
+    Object.assign(input, { min, max, step });
+    const val = (key === "bgOpacity" || key === "liquidOpacity")
+      ? Math.round(state.config[key] * 100)
+      : state.config[key];
+    input.value = val;
+
+    const fmt = (n) => (step < 1 ? Number(n).toFixed(key === "blur" ? 1 : 2) : Math.round(n)) + unit;
+    out.textContent = fmt(val);
+
+    input.addEventListener("input", () => {
+      const n = Number(input.value);
+      const partial = (key === "bgOpacity" || key === "liquidOpacity")
+        ? { [key]: Number((n / 100).toFixed(3)) }
+        : { [key]: n };
+      if (key === "liquidOpacity") partial.glassAlpha = partial.liquidOpacity;
+      Object.assign(state.config, partial);
+      out.textContent = fmt(n);
+      applyAppearanceVisuals();
+      persistConfig(partial, false);
+    });
+    input.addEventListener("change", () => {
+      const n = Number(input.value);
+      const partial = (key === "bgOpacity" || key === "liquidOpacity")
+        ? { [key]: Number((n / 100).toFixed(3)) }
+        : { [key]: n };
+      if (key === "liquidOpacity") partial.glassAlpha = partial.liquidOpacity;
+      persistConfig(partial, true);
+    });
+
+    row.append(nameSpan, out, input);
+    grid.append(row);
+  }
+}
+
+function renderCoverSamples() {
+  const wrap = $("coverSamples");
+  wrap.replaceChildren();
+  for (const item of DEMO_COVERS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cover-sample-btn";
+    btn.setAttribute("aria-pressed", String(state.useDemoCover && item.id === state.activeCoverId));
+    btn.innerHTML = `<img src="${item.src}" alt="" /><span>${item.name}</span>`;
+    btn.addEventListener("click", () => {
+      state.activeCoverId = item.id;
+      state.useDemoCover = true;
+      $("selPalette").value = "adaptive";
+      renderCoverSamples();
+      sampleActiveCover();
+      persistConfig({ themeMode: "adaptive" }, true);
+      announce(`已切换封面取色样本：${item.name}`);
+    });
+    wrap.append(btn);
+  }
+}
+
+$("miniLyricsToggleBtn").addEventListener("click", () => {
+  state.previewLyricsOpen = !state.previewLyricsOpen;
+  $("miniLyricsPanel").hidden = !state.previewLyricsOpen;
+  const btn = $("miniLyricsToggleBtn");
+  btn.classList.toggle("active", state.previewLyricsOpen);
+  btn.setAttribute("aria-pressed", String(state.previewLyricsOpen));
+  drawPreviewBg();
+  if (miniLiquid) miniLiquid.invalidate(680);
+});
+
+for (const radio of document.querySelectorAll('input[name="previewMode"]')) {
+  radio.addEventListener("change", () => {
+    state.previewMode = radio.value;
+    $("miniIsland").dataset.mode = state.previewMode;
+    $("miniViewPill").hidden = state.previewMode !== "pill";
+    $("miniViewCard").hidden = state.previewMode !== "card";
+    $("miniViewOrb").hidden = state.previewMode !== "bubble";
+    applyAppearanceVisuals();
+    syncPreviewBackground();
+    if (miniLiquid) miniLiquid.invalidate(680);
+  });
+}
+
+$("selAppearance").addEventListener("change", () => {
+  const val = $("selAppearance").value;
+  persistConfig({ appearanceMode: val }, true);
+  applyAppearanceVisuals();
+});
+
+$("selPalette").addEventListener("change", () => {
+  const val = $("selPalette").value;
+  persistConfig({ themeMode: val }, true);
+  applyAppearanceVisuals();
+});
+
+$("chkDynamic").addEventListener("change", () => {
+  const on = $("chkDynamic").checked;
+  persistConfig({ liquidDynamic: on }, true);
+  applyAppearanceVisuals();
+  announce(on ? "已开启 WebGL2 动态液态背景" : "已暂停动态渲染，保留静态玻璃帧");
+});
+
+$("chkHoverExpand").addEventListener("change", () => {
+  persistConfig({ hoverExpand: $("chkHoverExpand").checked }, true);
+});
+
+$("chkFloat").addEventListener("change", () => {
+  const on = $("chkFloat").checked;
+  if (!on) stage3d.style.transform = "rotateX(0deg) rotateY(0deg)";
+  persistConfig({ floatEnabled: on }, true);
+  applyAppearanceVisuals();
+});
+
+$("resetOpticsBtn").addEventListener("click", () => {
+  const optics = {
+    bgOpacity: DEFAULT_CONFIG.bgOpacity,
+    liquidOpacity: DEFAULT_CONFIG.liquidOpacity,
+    glassAlpha: DEFAULT_CONFIG.glassAlpha,
+    blur: DEFAULT_CONFIG.blur,
+    liquidSpeed: DEFAULT_CONFIG.liquidSpeed,
+    refract: DEFAULT_CONFIG.refract,
+    dispersion: DEFAULT_CONFIG.dispersion,
+    gloss: DEFAULT_CONFIG.gloss,
+    frost: DEFAULT_CONFIG.frost,
+  };
+  Object.assign(state.config, optics);
+  buildOpticsControls();
+  applyAppearanceVisuals();
+  persistConfig(optics, true);
+  announce("已恢复默认光学参数");
+});
+
+/* ---------- Background & ROI Cropper ---------- */
+function cropFor(roi, iw, ih, tw, th) {
+  const zoom = clamp(roi.zoom, 1, 4);
+  const scale = Math.max(tw / iw, th / ih) * zoom;
+  const drawW = iw * scale;
+  const drawH = ih * scale;
+  const width = Math.min(1, tw / drawW);
+  const height = Math.min(1, th / drawH);
+  return {
+    drawW, drawH, width, height, zoom,
+    cx: clamp(roi.cx, width / 2, 1 - width / 2),
+    cy: clamp(roi.cy, height / 2, 1 - height / 2),
+  };
+}
+
+function setBox(el, left, top, width, height) {
+  Object.assign(el.style, { left: left + "px", top: top + "px", width: width + "px", height: height + "px" });
+}
+
+function getRoiKey(target) {
+  return target === "pill" ? "bgRoiPill" : "bgRoiCard";
+}
+
+function drawPreviewBg() {
+  const img = $("miniBgImg");
+  if ($("miniBgLayer").hidden || !img.naturalWidth || !img.naturalHeight) return;
+  const island = $("miniIsland");
+  const w = island.clientWidth;
+  const h = island.clientHeight;
+  if (!w || !h) return;
+  const roi = state.config.bgImageMode === "custom"
+    ? normalizeRoi(state.config[getRoiKey(state.previewMode === "card" ? "card" : "pill")])
+    : { cx: 0.5, cy: 0.5, zoom: 1 };
+  const c = cropFor(roi, img.naturalWidth, img.naturalHeight, w, h);
+  setBox(img, w / 2 - c.cx * c.drawW, h / 2 - c.cy * c.drawH, c.drawW, c.drawH);
+}
+
+function syncPreviewBackground() {
+  const mode = state.config.bgImageMode;
+  const src = state.previewMode === "bubble"
+    ? ""
+    : mode === "cover"
+      ? getActiveCoverSrc()
+      : mode === "custom"
+        ? state.customBgDataUrl
+        : "";
+  const layer = $("miniBgLayer");
+  const img = $("miniBgImg");
+  if (!src) {
+    layer.hidden = true;
+    img.removeAttribute("src");
+  } else if (img.getAttribute("src") !== src) {
+    layer.hidden = true;
+    img.src = src;
+  } else if (img.naturalWidth) {
+    layer.hidden = false;
+    drawPreviewBg();
+  }
+  $("customBgSection").hidden = mode !== "custom";
+  $("clearBgBtn").hidden = !state.customBgDataUrl;
+  $("roiEditor").hidden = mode !== "custom" || !state.customBgDataUrl;
+  if (state.customBgDataUrl && $("roiPreviewImg").getAttribute("src") !== state.customBgDataUrl) {
+    $("roiPreviewImg").src = state.customBgDataUrl;
+  }
+  drawRoi();
+}
+
+function drawRoi() {
+  const box = $("roiPreview");
+  const img = $("roiPreviewImg");
+  const iw = img.naturalWidth;
+  const ih = img.naturalHeight;
+  if (!iw || !ih || !box.clientWidth || !box.clientHeight) return null;
+  const scale = Math.min(box.clientWidth / iw, box.clientHeight / ih);
+  const w = iw * scale;
+  const h = ih * scale;
+  const left = (box.clientWidth - w) / 2;
+  const top = (box.clientHeight - h) / 2;
+  const target = state.roiTarget === "pill" ? [362, 54] : [356, 218];
+  const roi = normalizeRoi(state.config[getRoiKey(state.roiTarget)]);
+  const c = cropFor(roi, iw, ih, ...target);
+  setBox(img, left, top, w, h);
+  setBox($("roiCropBox"), left + (c.cx - c.width / 2) * w, top + (c.cy - c.height / 2) * h, c.width * w, c.height * h);
+
+  $("roiX").min = c.width / 2;
+  $("roiX").max = 1 - c.width / 2;
+  $("roiX").disabled = c.width >= 0.999;
+  $("roiX").value = c.cx;
+  $("roiXOut").textContent = c.cx.toFixed(2);
+
+  $("roiY").min = c.height / 2;
+  $("roiY").max = 1 - c.height / 2;
+  $("roiY").disabled = c.height >= 0.999;
+  $("roiY").value = c.cy;
+  $("roiYOut").textContent = c.cy.toFixed(2);
+
+  $("roiZoom").value = c.zoom;
+  $("roiZoomOut").textContent = c.zoom.toFixed(2) + "×";
+  return { w, h, cx: c.cx, cy: c.cy };
+}
+
+$("miniBgImg").addEventListener("load", () => { $("miniBgLayer").hidden = false; drawPreviewBg(); });
+$("roiPreviewImg").addEventListener("load", drawRoi);
+
+new ResizeObserver(() => {
+  moveNavPill();
+}).observe(windowShell);
+new ResizeObserver(() => { drawPreviewBg(); drawRoi(); }).observe($("miniIsland"));
+new ResizeObserver(drawRoi).observe($("roiPreview"));
+
+for (const r of document.querySelectorAll('input[name="backgroundMode"]')) {
+  r.addEventListener("change", () => {
+    persistConfig({ bgImageMode: r.value }, true);
+    syncPreviewBackground();
+  });
+}
+
+for (const r of document.querySelectorAll('input[name="roiTarget"]')) {
+  r.addEventListener("change", () => {
+    state.roiTarget = r.value;
+    drawRoi();
+  });
+}
+
+for (const [id, key] of [["roiX", "cx"], ["roiY", "cy"], ["roiZoom", "zoom"]]) {
+  $(id).addEventListener("input", () => {
+    const rk = getRoiKey(state.roiTarget);
+    const next = { ...normalizeRoi(state.config[rk]), [key]: Number($(id).value) };
+    state.config[rk] = next;
+    drawRoi();
+    drawPreviewBg();
+    persistConfig({ [rk]: next }, false);
+  });
+  $(id).addEventListener("change", () => {
+    const rk = getRoiKey(state.roiTarget);
+    persistConfig({ [rk]: normalizeRoi(state.config[rk]) }, true);
+  });
+}
+
+$("resetRoiBtn").addEventListener("click", () => {
+  const rk = getRoiKey(state.roiTarget);
+  const reset = { cx: 0.5, cy: 0.5, zoom: 1.0 };
+  state.config[rk] = reset;
+  drawRoi();
+  drawPreviewBg();
+  persistConfig({ [rk]: reset }, true);
+  announce("已重置当前裁剪区域");
+});
+
+let roiDrag = null;
+$("roiPreview").addEventListener("pointerdown", (e) => {
+  if (roiDrag || e.button !== 0) return;
+  const g = drawRoi();
+  if (!g) return;
+  roiDrag = { ...g, x: e.clientX, y: e.clientY, id: e.pointerId };
+  $("roiPreview").setPointerCapture(e.pointerId);
+});
+$("roiPreview").addEventListener("pointermove", (e) => {
+  if (!roiDrag || roiDrag.id !== e.pointerId) return;
+  const rk = getRoiKey(state.roiTarget);
+  const next = {
+    ...normalizeRoi(state.config[rk]),
+    cx: clamp(roiDrag.cx + (e.clientX - roiDrag.x) / roiDrag.w, 0, 1),
+    cy: clamp(roiDrag.cy + (e.clientY - roiDrag.y) / roiDrag.h, 0, 1),
+  };
+  state.config[rk] = next;
+  drawRoi();
+  drawPreviewBg();
+});
+$("roiPreview").addEventListener("lostpointercapture", () => {
+  if (roiDrag) {
+    roiDrag = null;
+    const rk = getRoiKey(state.roiTarget);
+    persistConfig({ [rk]: normalizeRoi(state.config[rk]) }, true);
+  }
+});
+
+$("chooseBgBtn").addEventListener("click", async () => {
+  const a = api();
+  if (a && a.choose_bg_image) {
+    try {
+      const res = await a.choose_bg_image();
+      if (res && res.ok) {
+        if (res.config) state.config = { ...state.config, ...res.config };
+        state.customBgDataUrl = res.dataUrl || "";
+        $("bgStatusMsg").textContent = state.customBgDataUrl ? "已加载背景图片" : "";
+        syncPreviewBackground();
+        updateJsonPreview();
+        announce("已更新自定义背景图片");
+      } else if (res && res.error) {
+        $("bgStatusMsg").textContent = "选择图片失败";
+      }
+    } catch {
+      $("bgStatusMsg").textContent = "选择图片失败";
+    }
+    return;
+  }
+  $("bgFileInput").click();
+});
+
+$("bgFileInput").addEventListener("change", async (e) => {
+  const file = e.currentTarget.files[0];
+  e.currentTarget.value = "";
+  if (!file) return;
+  if (!/^image\/(png|jpeg|webp|gif|bmp)$/.test(file.type) || file.size > 12 * 1024 * 1024) {
+    $("bgStatusMsg").textContent = "请选择不超过 12 MiB 的受支持图片格式";
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  const testImg = new Image();
+  testImg.src = url;
+  try {
+    await testImg.decode();
+    if (state.customBgObjectUrl) URL.revokeObjectURL(state.customBgObjectUrl);
+    state.customBgObjectUrl = url;
+    state.customBgDataUrl = url;
+    state.config.bgRoiPill = { cx: 0.5, cy: 0.5, zoom: 1.0 };
+    state.config.bgRoiCard = { cx: 0.5, cy: 0.5, zoom: 1.0 };
+    $("bgStatusMsg").textContent = "已加载背景图片";
+    syncPreviewBackground();
+    announce("已更新自定义背景图片");
+  } catch {
+    URL.revokeObjectURL(url);
+    $("bgStatusMsg").textContent = "图片解码失败";
+  }
+});
+
+$("clearBgBtn").addEventListener("click", async () => {
+  const a = api();
+  if (a && a.clear_bg_image) {
+    try {
+      const res = await a.clear_bg_image();
+      if (res && res.ok && res.config) {
+        state.config = { ...state.config, ...res.config };
+      }
+    } catch {}
+  } else {
+    state.config.bgImageMode = "none";
+    state.config.bgImagePath = "";
+  }
+  if (state.customBgObjectUrl) {
+    URL.revokeObjectURL(state.customBgObjectUrl);
+    state.customBgObjectUrl = "";
+  }
+  state.customBgDataUrl = "";
+  $("bgStatusMsg").textContent = "";
+  for (const r of document.querySelectorAll('input[name="backgroundMode"]')) {
+    r.checked = r.value === state.config.bgImageMode;
+  }
+  syncPreviewBackground();
+  updateJsonPreview();
+  announce("已清除背景图片");
+});
+
+/* ---------- TAB 2: General ---------- */
+$("chkLaunchStartup").addEventListener("change", async () => {
+  const next = $("chkLaunchStartup").checked;
+  const a = api();
+  if (a && a.set_autostart) {
+    try {
+      state.autoStart = await a.set_autostart(next);
+      $("chkLaunchStartup").checked = state.autoStart;
+    } catch {
+      $("chkLaunchStartup").checked = state.autoStart;
+    }
+  } else {
+    state.autoStart = next;
+  }
+  announce(state.autoStart ? "已开启开机自启动" : "已关闭开机自启动");
+});
+
+$("resetWindowPosBtn").addEventListener("click", async () => {
+  const a = api();
+  if (a && a.reset_position) {
+    try { await a.reset_position(); } catch {}
+  }
+  announce("已通知主岛重置到屏幕顶部居中");
+});
+
+$("copyJsonBtn").addEventListener("click", async () => {
+  const text = $("configJsonPreview").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    announce("已复制 config.json 到剪贴板");
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    announce("已复制 config.json 到剪贴板");
+  }
+});
+
+$("resetAllBtn").addEventListener("click", async () => {
+  const a = api();
+  if (a && a.reset_all_config) {
+    try {
+      const res = await a.reset_all_config();
+      if (res && res.config) {
+        state.config = { ...DEFAULT_CONFIG, ...res.config };
+        state.customBgDataUrl = res.customBgDataUrl || "";
+        state.autoStart = Boolean(res.autoStart);
+      }
+    } catch {}
+  } else {
+    state.config = {
+      ...DEFAULT_CONFIG,
+      bgRoiPill: { ...DEFAULT_CONFIG.bgRoiPill },
+      bgRoiCard: { ...DEFAULT_CONFIG.bgRoiCard },
+    };
+    state.customBgDataUrl = "";
+  }
+  state.useDemoCover = false;
+  hydrateAll();
+  announce("已恢复出厂默认配置");
+});
+
+/* ---------- Backend Push Sync Hooks ---------- */
+window.__onConfigSync = (payload) => {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.config && typeof payload.config === "object") {
+    state.config = { ...state.config, ...payload.config };
+  }
+  if (typeof payload.customBgDataUrl === "string") {
+    state.customBgDataUrl = payload.customBgDataUrl;
+  }
+  if (typeof payload.autoStart === "boolean") {
+    state.autoStart = payload.autoStart;
+  }
+  hydrateAll();
+};
+
+window.__onMediaState = (snap) => {
+  if (!snap) return;
+  const keepCover = Boolean(snap.coverUnchanged && state.media && state.media.cover);
+  state.media = { ...snap, cover: keepCover ? state.media.cover : (snap.cover || "") };
+  if (state.media.connected && state.media.title) {
+    state.useDemoCover = false;
+    renderCoverSamples();
+  }
+  sampleActiveCover();
+};
+
+window.__onSystemTheme = (theme) => {
+  if (!theme) return;
+  state.systemTheme = theme;
+  applyAppearanceVisuals();
+};
+
+/* ---------- Hydrate & Bootstrap ---------- */
+function hydrateAll() {
+  const c = state.config;
+  $("selAppearance").value = ["system", "dark", "light"].includes(c.appearanceMode) ? c.appearanceMode : "system";
+  $("selPalette").value = ["plasma", "adaptive", "system"].includes(c.themeMode) ? c.themeMode : "plasma";
+  $("chkDynamic").checked = Boolean(c.liquidDynamic);
+  $("chkHoverExpand").checked = Boolean(c.hoverExpand);
+  $("chkFloat").checked = c.floatEnabled !== false;
+  $("chkLaunchStartup").checked = Boolean(state.autoStart);
+  for (const r of document.querySelectorAll('input[name="backgroundMode"]')) {
+    r.checked = r.value === c.bgImageMode;
+  }
+  buildOpticsControls();
+  renderCoverSamples();
+  sampleActiveCover();
+  applySidebarState(sidebarCollapsed, true);
+  updateJsonPreview();
+  requestAnimationFrame(moveNavPill);
+}
+
+async function bootstrap() {
+  if (state.bootstrapStarted) return;
+  state.bootstrapStarted = true;
+  const a = api();
+  if (a && a.get_settings_payload) {
+    root.dataset.host = "desktop";
+    try {
+      const p = await a.get_settings_payload();
+      if (p.config) state.config = { ...state.config, ...p.config };
+      if (typeof p.customBgDataUrl === "string") state.customBgDataUrl = p.customBgDataUrl;
+      if (p.brandIconDataUrl && $("brandIconImg")) $("brandIconImg").src = p.brandIconDataUrl;
+      state.autoStart = Boolean(p.autoStart);
+      if (p.theme) state.systemTheme = p.theme;
+      if (p.media) state.media = p.media;
+    } catch {}
+  }
+  hydrateAll();
+}
+
+lightSystem.addEventListener("change", applyAppearanceVisuals);
+reducedMotion.addEventListener("change", applyAppearanceVisuals);
+
+window.addEventListener("pywebviewready", bootstrap);
+if (api()) bootstrap();
+else {
+  hydrateAll();
+}

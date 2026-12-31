@@ -40,6 +40,18 @@ user32.SetWindowCompositionAttribute.argtypes = [wintypes.HWND, ctypes.c_void_p]
 user32.SetWindowCompositionAttribute.restype = wintypes.BOOL
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsWindow.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.ReleaseCapture.argtypes = []
+user32.ReleaseCapture.restype = wintypes.BOOL
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
 user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
 user32.RegisterWindowMessageW.restype = wintypes.UINT
 
@@ -74,6 +86,8 @@ WM_STYLECHANGED = 0x007D
 WM_DISPLAYCHANGE = 0x007E
 WM_NCDESTROY = 0x0082
 WM_DPICHANGED = 0x02E0
+WM_NCLBUTTONDOWN = 0x00A1
+HTCAPTION = 2
 WM_THEMECHANGED = 0x031A
 WM_DWMCOMPOSITIONCHANGED = 0x031E
 WM_DWMNCRENDERINGCHANGED = 0x031F
@@ -85,6 +99,7 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 
 SPI_GETWORKAREA = 0x0030
+SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 
@@ -602,6 +617,69 @@ def configure_floating_window(
         else:
             enable_acrylic_backdrop(hwnd, is_dark=is_dark, blur_strength=blur_strength)
             apply_rounded_region(hwnd, radius_px=radius_px, pad_px=pad_px)
+
+
+def configure_settings_window(hwnd: int) -> None:
+    """Configure a standalone frameless transparent settings window without WS_EX_TOOLWINDOW."""
+    if not hwnd:
+        return
+    h = int(hwnd)
+    register_protected_transparent_hwnd(h)
+    install_transparent_window_hook(h)
+    enforce_transparent_dwm_attributes(h)
+
+
+def start_window_drag(hwnd: int) -> bool:
+    """Initiate native Win32 caption dragging on a frameless window."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+    try:
+        user32.ReleaseCapture()
+        return bool(user32.PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0))
+    except Exception:
+        return False
+
+
+def get_cursor_pos() -> tuple[int, int] | None:
+    """Return the current cursor position in physical screen coordinates."""
+    pt = wintypes.POINT()
+    if user32.GetCursorPos(ctypes.byref(pt)):
+        return (int(pt.x), int(pt.y))
+    return None
+
+
+def move_window_pos(hwnd: int, x: int, y: int) -> bool:
+    """Move a window without resizing or changing Z-order/activation."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+    try:
+        return bool(
+            user32.SetWindowPos(
+                hwnd,
+                0,
+                int(round(x)),
+                int(round(y)),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        )
+    except Exception:
+        return False
+
+
+def bring_window_to_front(hwnd: int) -> bool:
+    """Restore (if minimized) and focus an existing window."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.ShowWindow(hwnd, SW_SHOW)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
 
 
 def move_and_resize_window(

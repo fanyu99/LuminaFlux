@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LuminaFlux 设置</title>
+  <link rel="icon" type="image/webp" href="../assets/luminaflux.webp" />
+  <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+  <main class="stage">
+    <div id="windowShell" class="window-shell" role="application" aria-label="LuminaFlux 灵动岛独立设置面板">
+      <!-- Frameless Top Bar (dedicated drag area separated from controls) -->
+      <header id="titlebar" class="titlebar">
+        <div class="brand">
+          <button id="toggleSidebarBtn" class="btn sidebar-toggle-btn" type="button" data-no-drag="true" aria-expanded="true" aria-controls="sidebarNav" aria-label="隐藏侧边栏" title="隐藏侧边栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <line x1="9" y1="4" x2="9" y2="20" />
+            </svg>
+          </button>
+          <img id="brandIconImg" class="brand-icon" src="../assets/luminaflux.webp" alt="LuminaFlux" draggable="false" />
+          <div class="brand-text">
+            <h1>LuminaFlux 设置</h1>
+          </div>
+        </div>
+        <div id="titlebarDragArea" class="titlebar-drag-area" title="按住拖动设置窗口">
+          <span class="titlebar-drag-pill" aria-hidden="true"></span>
+        </div>
+        <div class="titlebar-actions" data-no-drag="true">
+          <button id="quickThemeBtn" class="chip sm" type="button" title="切换深浅主题">深浅切换</button>
+          <button id="closeWinBtn" class="btn icon-btn" type="button" aria-label="关闭设置窗口" title="关闭">✕</button>
+        </div>
+      </header>
+
+      <div id="workspace" class="workspace">
+        <!-- Left Navigation (2 active groups; ready for future tabs) -->
+        <aside id="sidebarNav" class="sidebar" aria-label="设置分组">
+          <nav class="nav-list" id="navList" role="tablist" aria-orientation="vertical">
+            <div class="nav-liquid-pill" id="navLiquidPill" aria-hidden="true"></div>
+            <button class="nav-btn" type="button" role="tab" data-tab="appearance" aria-selected="true" aria-controls="panel-appearance">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 3a9 9 0 0 0 0 18c1.5 0 2.5-1 2.5-2.5 0-.8-.3-1.4-.7-1.9-.4-.5-.2-1.1.4-1.3h1.8A5 5 0 0 0 21 10a7 7 0 0 0-9-7Z" />
+              </svg>
+              <span>外观</span>
+            </button>
+            <button class="nav-btn" type="button" role="tab" data-tab="general" aria-selected="false" aria-controls="panel-general">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+              <span>通用</span>
+            </button>
+          </nav>
+        </aside>
+
+        <!-- Right Content Panels -->
+        <div class="content" id="contentScroll">
+          <!-- TAB 1: 外观 -->
+          <section id="panel-appearance" class="tab-panel" role="tabpanel" aria-label="外观">
+            <div class="section-head">
+              <h2>外观</h2>
+              <div class="segments" role="radiogroup" aria-label="预览形态">
+                <label><input type="radio" name="previewMode" value="pill" />胶囊</label>
+                <label><input type="radio" name="previewMode" value="card" checked />卡片</label>
+                <label><input type="radio" name="previewMode" value="bubble" />贴边球</label>
+              </div>
+            </div>
+
+            <!-- Live 3D Preview Stage -->
+            <div class="preview-stage" id="previewStage">
+              <div class="stage-3d" id="stage3d">
+                <div id="miniIsland" class="mini-island is-dynamic is-floating" data-mode="card">
+                  <div id="miniBgLayer" class="mini-bg-layer" hidden><img id="miniBgImg" alt="" /></div>
+                  <canvas id="miniGlCanvas" class="mini-gl-canvas" aria-hidden="true"></canvas>
+                  <div class="mini-lightfield" aria-hidden="true"></div>
+                  <div class="mini-reflection" aria-hidden="true"></div>
+
+                  <div id="miniViewPill" class="mini-pill" hidden>
+                    <div class="cover-wrap layer-z42" style="border-radius:50%">
+                      <div class="cover-aura" aria-hidden="true"></div>
+                      <img class="mini-cover" data-demo-cover alt="专辑封面" />
+                    </div>
+                    <div class="mini-text-bed layer-z18">
+                      <strong id="miniSongTitle">极光漫游</strong>
+                      <span id="miniSongLine">LuminaFlux</span>
+                    </div>
+                    <span class="activity layer-z42" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                    <span class="mini-play-fab layer-z64" aria-hidden="true">▶</span>
+                  </div>
+
+                  <div id="miniViewCard" class="mini-card">
+                    <div class="mini-drag-handle" aria-hidden="true"><span></span></div>
+
+                    <div class="mini-card-header layer-z42">
+                      <div class="mini-source-pill">
+                        <span class="mini-source-dot" aria-hidden="true"></span>
+                        <span id="miniSourceName">QQ音乐</span>
+                        <svg viewBox="0 0 24 24" class="mini-icon xs" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                      </div>
+
+                      <div class="mini-header-actions" aria-hidden="true">
+                        <span class="mini-icon-btn sm">
+                          <svg viewBox="0 0 24 24" class="mini-icon xs"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+                        </span>
+                        <span class="mini-icon-btn sm">
+                          <svg viewBox="0 0 24 24" class="mini-icon xs"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        </span>
+                        <span class="mini-icon-btn sm">
+                          <svg viewBox="0 0 24 24" class="mini-icon xs"><polyline points="18 15 12 9 6 15"/></svg>
+                        </span>
+                        <span class="mini-icon-btn sm">
+                          <svg viewBox="0 0 24 24" class="mini-icon xs"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div class="mini-track-row layer-z42">
+                      <div class="mini-card-cover-wrap">
+                        <div class="cover-aura" aria-hidden="true"></div>
+                        <img class="mini-cover" data-demo-cover alt="专辑封面" />
+                      </div>
+                      <div class="mini-track-meta">
+                        <strong id="miniCardTitle" class="mini-card-title">极光漫游</strong>
+                        <span id="miniCardSub" class="mini-card-artist">LuminaFlux · 液态声景</span>
+                        <span id="miniCardInlineLyric" class="mini-card-inline-lyric">流光在指尖折射出星海的轮廓</span>
+                      </div>
+                    </div>
+
+                    <div id="miniLyricsPanel" class="mini-lyrics-panel layer-z18">
+                      <div id="miniLyricsContent" class="mini-lyrics-content"></div>
+                    </div>
+
+                    <div class="mini-progress-wrap layer-z18">
+                      <div class="mini-progress-bar"><div class="mini-progress-fill" id="miniProgressFill"></div></div>
+                      <div class="mini-progress-times">
+                        <span id="miniTimeCurrent">01:42</span>
+                        <span id="miniTimeDuration">03:56</span>
+                      </div>
+                    </div>
+
+                    <div class="mini-controls-row">
+                      <button id="miniLyricsToggleBtn" class="mini-icon-btn md active" type="button" title="展开 / 收起示例歌词" aria-pressed="true">
+                        <svg viewBox="0 0 24 24" class="mini-icon sm"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+                      </button>
+                      <span class="mini-icon-btn md" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" class="mini-icon sm fill"><polygon points="19,20 9,12 19,4"/><line x1="5" y1="19" x2="5" y2="5" stroke-width="2.2"/></svg>
+                      </span>
+                      <span class="mini-play-fab lg layer-z64" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" class="mini-icon md fill"><polygon points="6,4 20,12 6,20"/></svg>
+                      </span>
+                      <span class="mini-icon-btn md" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" class="mini-icon sm fill"><polygon points="5,4 15,12 5,20"/><line x1="19" y1="5" x2="19" y2="19" stroke-width="2.2"/></svg>
+                      </span>
+                      <span class="mini-icon-btn md" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" class="mini-icon sm"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="7" cy="6.5" r="0.8" fill="currentColor"/><circle cx="10" cy="6.5" r="0.8" fill="currentColor"/></svg>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div id="miniViewOrb" class="mini-orb" hidden>
+                    <img class="mini-cover" data-demo-cover alt="专辑封面" />
+                    <span class="orb-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 1.1 主题与配色 -->
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>主题与配色</h3>
+              </div>
+              <div class="grid-2">
+                <div class="form-row">
+                  <label class="form-label" for="selAppearance"><strong>明暗主题</strong></label>
+                  <div class="liquid-combo">
+                    <span class="palette-dot dot-theme" aria-hidden="true"></span>
+                    <select id="selAppearance">
+                      <option value="system">跟随系统</option>
+                      <option value="dark">深色</option>
+                      <option value="light">浅色</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="form-label" for="selPalette"><strong>光场配色</strong></label>
+                  <div class="liquid-combo">
+                    <span id="paletteDot" class="palette-dot dot-plasma" aria-hidden="true"></span>
+                    <select id="selPalette">
+                      <option value="plasma">霓虹熔岩</option>
+                      <option value="adaptive">封面自适应</option>
+                      <option value="system">系统主题</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div class="form-row">
+                <span style="font-size:12px;color:var(--subtle)">封面样本</span>
+                <div class="cover-samples" id="coverSamples"></div>
+              </div>
+            </div>
+
+            <!-- 1.2 背景底图与裁剪 -->
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>背景底图</h3>
+              </div>
+              <div class="form-row">
+                <span class="form-label"><strong>来源</strong></span>
+                <div class="segments" role="radiogroup" aria-label="背景来源">
+                  <label><input type="radio" name="backgroundMode" value="none" />无</label>
+                  <label><input type="radio" name="backgroundMode" value="cover" />封面</label>
+                  <label><input type="radio" name="backgroundMode" value="custom" />自定义</label>
+                </div>
+              </div>
+
+              <div id="customBgSection" hidden style="display:grid;gap:12px">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                  <button id="chooseBgBtn" class="btn sm" type="button">选择图片</button>
+                  <input id="bgFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden />
+                  <button id="clearBgBtn" class="btn sm danger" type="button" hidden>清除</button>
+                  <span id="bgStatusMsg" style="font-size:12px;color:var(--muted)"></span>
+                </div>
+
+                <div id="roiEditor" hidden style="display:grid;gap:10px;padding-top:8px;border-top:1px solid var(--edge)">
+                  <div class="form-row">
+                    <span class="form-label"><strong>裁剪区域</strong></span>
+                    <div class="segments" role="radiogroup" aria-label="裁剪目标">
+                      <label><input type="radio" name="roiTarget" value="pill" />胶囊</label>
+                      <label><input type="radio" name="roiTarget" value="card" checked />卡片</label>
+                    </div>
+                  </div>
+                  <div id="roiPreview" class="roi-preview" aria-label="拖动调整裁剪区域">
+                    <img id="roiPreviewImg" alt="" draggable="false" />
+                    <span id="roiCropBox" class="crop-box"></span>
+                  </div>
+                  <div class="grid-2">
+                    <label class="range-row">
+                      <span class="range-name">水平位置</span>
+                      <output id="roiXOut">0.50</output>
+                      <input id="roiX" type="range" min="0" max="1" step="0.01" value="0.5" />
+                    </label>
+                    <label class="range-row">
+                      <span class="range-name">垂直位置</span>
+                      <output id="roiYOut">0.50</output>
+                      <input id="roiY" type="range" min="0" max="1" step="0.01" value="0.5" />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label class="range-row" style="flex:1;min-width:200px">
+                      <span class="range-name">缩放</span>
+                      <output id="roiZoomOut">1.00×</output>
+                      <input id="roiZoom" type="range" min="1" max="4" step="0.05" value="1" />
+                    </label>
+                    <button id="resetRoiBtn" class="chip sm" type="button">重置</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 1.3 材质与光学 -->
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>材质与光学</h3>
+                <button id="resetOpticsBtn" class="chip sm" type="button">恢复默认</button>
+              </div>
+              <div id="opticsGrid" class="grid-2"></div>
+            </div>
+
+            <!-- 1.4 动效与交互 -->
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>动效与交互</h3>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkDynamic"><strong>动态液态背景</strong></label>
+                <label class="mood">
+                  <input id="chkDynamic" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
+                </label>
+              </div>
+              <div class="grid-2">
+                <div class="form-row">
+                  <label class="form-label" for="chkHoverExpand"><strong>悬停自动展开</strong></label>
+                  <label class="switch">
+                    <input id="chkHoverExpand" type="checkbox" />
+                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label class="form-label" for="chkFloat"><strong>3D 悬浮视差</strong></label>
+                  <label class="switch">
+                    <input id="chkFloat" type="checkbox" />
+                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: 通用 -->
+          <section id="panel-general" class="tab-panel" role="tabpanel" aria-label="通用" hidden>
+            <div class="section-head">
+              <h2>通用</h2>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>启动与窗口</h3>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkLaunchStartup"><strong>开机自启</strong></label>
+                <label class="switch">
+                  <input id="chkLaunchStartup" type="checkbox" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+              </div>
+              <div class="form-row">
+                <span class="form-label"><strong>窗口位置</strong></span>
+                <button id="resetWindowPosBtn" class="btn sm" type="button">重置居中</button>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>配置文件</h3>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <button id="copyJsonBtn" class="btn sm" type="button">复制 JSON</button>
+                <button id="resetAllBtn" class="btn sm danger" type="button">恢复默认</button>
+              </div>
+              <details class="json-details">
+                <summary>查看 config.json</summary>
+                <pre id="configJsonPreview" class="code-box" aria-label="config.json 预览"></pre>
+              </details>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Toast Status -->
+  <div id="toast" class="toast" role="status" aria-atomic="true"></div>
+
+  <script src="liquid_gl.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

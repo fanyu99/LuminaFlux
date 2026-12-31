@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import os
@@ -22,6 +23,7 @@ from backend.config import (
     get_resource_path,
     load_config,
     load_custom_background_data_url,
+    reset_config,
     save_config,
     save_custom_background_image,
     set_autostart,
@@ -31,18 +33,23 @@ from backend.smtc_service import SMTCService
 from backend.theme import get_windows_system_theme
 from backend.tray import TrayController
 from backend.window_control import (
+    bring_window_to_front,
     configure_floating_window,
+    configure_settings_window,
     enable_acrylic_backdrop,
     enforce_transparent_dwm_attributes,
+    get_cursor_pos,
     get_primary_work_area,
     get_window_rect,
     install_transparent_window_hook,
     is_media_app_window_open,
     is_protected_transparent_hwnd,
     move_and_resize_window,
+    move_window_pos,
     reapply_transparent_dwm,
     register_protected_transparent_hwnd,
     shutdown_backdrop,
+    start_window_drag,
     toggle_media_app_window,
     update_backdrop_clip as _update_backdrop_clip,
     verify_and_heal_window_dwm,
@@ -51,6 +58,26 @@ from backend.window_control import (
 WINDOW_PAD = 20
 INITIAL_PILL_W = 362 + WINDOW_PAD * 2
 INITIAL_PILL_H = 54 + WINDOW_PAD * 2
+
+
+_BRAND_ICON_DATA_URL: str | None = None
+
+
+def _load_brand_icon_data_url() -> str:
+    global _BRAND_ICON_DATA_URL
+    if _BRAND_ICON_DATA_URL is not None:
+        return _BRAND_ICON_DATA_URL
+    try:
+        ico_path = get_resource_path("assets", "luminaflux.webp")
+        if os.path.isfile(ico_path):
+            with open(ico_path, "rb") as f:
+                encoded = base64.b64encode(f.read()).decode("ascii")
+            _BRAND_ICON_DATA_URL = f"data:image/webp;base64,{encoded}"
+            return _BRAND_ICON_DATA_URL
+    except Exception:
+        pass
+    _BRAND_ICON_DATA_URL = ""
+    return _BRAND_ICON_DATA_URL
 
 
 def _force_native_black(native: Any) -> None:
@@ -172,6 +199,10 @@ class FluidCloudApp:
         )
         self.window = None
         self.hwnd: int = 0
+        self.settings_window = None
+        self.settings_hwnd: int = 0
+        self._settings_drag_offset: tuple[int, int] | None = None
+        self._settings_lock = threading.RLock()
         self.visible: bool = True
         self._backdrop_visible: bool = True
         self._last_lyric_key: str = ""
@@ -220,8 +251,29 @@ class FluidCloudApp:
         except Exception:
             return False
 
+    def _push_settings_js(self, fn_name: str, payload: Any) -> bool:
+        win = self.settings_window
+        if win is None:
+            return False
+        try:
+            data = json.dumps(payload, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+            res = win.evaluate_js(f"Boolean(window.{fn_name} && (window.{fn_name}({data}), true));")
+            return bool(res)
+        except Exception:
+            return False
+
+    def _broadcast_config_sync(self) -> None:
+        payload = {
+            "config": self.config,
+            "customBgDataUrl": load_custom_background_data_url(self.config.get("bgImagePath", "")),
+            "autoStart": get_autostart(),
+        }
+        self._push_js("__onConfigSync", payload)
+        self._push_settings_js("__onConfigSync", payload)
+
     def _on_media_state(self, snapshot: dict[str, Any]) -> bool:
         delivered = self._push_js("__onMediaState", snapshot)
+        self._push_settings_js("__onMediaState", snapshot)
         title = (snapshot.get("title") or "").strip()
         artist = (snapshot.get("artist") or "").strip()
         album = (snapshot.get("album") or "").strip()
@@ -277,9 +329,15 @@ class FluidCloudApp:
         self._backdrop_visible = eff_visible
         # Map 0.0..1.0 -> DWM alpha ~14..124 so transparency stays balanced
         dwm_alpha = max(0, min(145, int(round(14 + ga * 110)))) if eff_visible else 0
+        appearance_mode = self.config.get("appearanceMode", "system")
+        eff_is_dark = (
+            False if appearance_mode == "light"
+            else True if appearance_mode == "dark"
+            else bool(self.theme.get("isDark", True))
+        )
         enable_acrylic_backdrop(
             self.hwnd,
-            is_dark=bool(self.theme.get("isDark", True)),
+            is_dark=eff_is_dark,
             alpha=dwm_alpha,
             blur_strength=max(1.0, bl),
             visible=eff_visible,
@@ -292,6 +350,7 @@ class FluidCloudApp:
                 if latest.get("signature") != self.theme.get("signature"):
                     self.theme = latest
                     self._push_js("__onSystemTheme", latest)
+                    self._push_settings_js("__onSystemTheme", latest)
                     self.tray.update_theme(latest)
                     self.update_backdrop()
                 if self.hwnd and self.visible:
@@ -305,7 +364,9 @@ class FluidCloudApp:
                 pass
 
     def _set_autostart_internal(self, enabled: bool) -> bool:
-        return set_autostart(bool(enabled), os.path.abspath(__file__))
+        res = set_autostart(bool(enabled), os.path.abspath(__file__))
+        self._broadcast_config_sync()
+        return res
 
     def _is_media_app_open(self) -> bool:
         snap = self.smtc.get_snapshot(include_cover=False)
@@ -390,6 +451,8 @@ class FluidCloudApp:
                     self.window.destroy()
                 except Exception:
                     pass
+        elif cmd == "open_settings":
+            self.open_settings_window()
         elif cmd == "quit":
             self.shutdown()
             if self.window:
@@ -505,8 +568,154 @@ class FluidCloudApp:
         self._theme_thread = threading.Thread(target=self._theme_watch_loop, name="ThemeWatcher", daemon=True)
         self._theme_thread.start()
 
+    def _attach_settings_window(self, win: Any) -> None:
+        try:
+            native = getattr(win, "native", None)
+            if native is None or not hasattr(native, "Handle"):
+                return
+            hwnd_box = [0]
+
+            def _prepare_on_ui() -> None:
+                try:
+                    from System.Drawing import Color, Icon
+
+                    h = int(native.Handle.ToInt32())
+                    hwnd_box[0] = h
+                    native.BackColor = Color.Black
+                    ico_path = get_resource_path("assets", "luminaflux.ico")
+                    if os.path.isfile(ico_path):
+                        try:
+                            native.Icon = Icon(ico_path)
+                        except Exception:
+                            pass
+                    configure_settings_window(h)
+                    native.Invalidate(True)
+                except Exception:
+                    pass
+
+            if getattr(native, "InvokeRequired", False):
+                from System import Action
+
+                native.Invoke(Action(_prepare_on_ui))
+            else:
+                _prepare_on_ui()
+
+            if hwnd_box[0]:
+                self.settings_hwnd = hwnd_box[0]
+        except Exception:
+            pass
+
+    def _on_settings_closed(self) -> None:
+        with self._settings_lock:
+            self.settings_window = None
+            self.settings_hwnd = 0
+
+    def open_settings_window(self) -> dict[str, Any]:
+        with self._settings_lock:
+            existing = self.settings_window
+            if existing is not None:
+                try:
+                    existing.show()
+                    bring_window_to_front(self.settings_hwnd)
+                    return {"ok": True, "reused": True}
+                except Exception:
+                    self.settings_window = None
+                    self.settings_hwnd = 0
+
+            l, t, wa_w, wa_h = get_primary_work_area()
+            w = min(980, max(700, wa_w - 64))
+            h = min(720, max(540, wa_h - 64))
+            x = l + (wa_w - w) // 2
+            y = t + (wa_h - h) // 2
+            html_path = get_resource_path("frontend", "settings.html")
+            sw = webview.create_window(
+                "LuminaFlux 设置",
+                url=html_path,
+                js_api=_SettingsBridgeProxy(self),
+                width=w,
+                height=h,
+                min_size=(680, 520),
+                x=x,
+                y=y,
+                frameless=True,
+                transparent=True,
+                easy_drag=False,
+                shadow=False,
+                resizable=True,
+                on_top=False,
+                background_color="#000000",
+            )
+            sw.events.before_show += lambda: self._attach_settings_window(sw)
+            sw.events.shown += lambda: self._attach_settings_window(sw)
+            sw.events.loaded += lambda: self._attach_settings_window(sw)
+            sw.events.closed += self._on_settings_closed
+            self.settings_window = sw
+            return {"ok": True, "reused": False}
+
+    def close_settings_window(self) -> bool:
+        with self._settings_lock:
+            sw = self.settings_window
+            self.settings_window = None
+            self.settings_hwnd = 0
+        if sw is None:
+            return False
+        try:
+            sw.destroy()
+            return True
+        except Exception:
+            return False
+
+    def start_settings_drag(self) -> bool:
+        return start_window_drag(self.settings_hwnd)
+
+    def begin_settings_drag(self) -> bool:
+        cursor = get_cursor_pos()
+        if not cursor or not self.settings_hwnd:
+            self._settings_drag_offset = None
+            return False
+        wx, wy, _, _ = get_window_rect(self.settings_hwnd)
+        self._settings_drag_offset = (cursor[0] - wx, cursor[1] - wy)
+        return True
+
+    def drag_settings_move(self) -> bool:
+        offset = self._settings_drag_offset
+        if not offset or not self.settings_hwnd:
+            return False
+        cursor = get_cursor_pos()
+        if not cursor:
+            return False
+        nx = cursor[0] - offset[0]
+        ny = max(-10, cursor[1] - offset[1])
+        return move_window_pos(self.settings_hwnd, nx, ny)
+
+    def end_settings_drag(self) -> bool:
+        self._settings_drag_offset = None
+        return True
+
+    def get_settings_payload(self) -> dict[str, Any]:
+        return {
+            "config": self.config,
+            "customBgDataUrl": load_custom_background_data_url(self.config.get("bgImagePath", "")),
+            "brandIconDataUrl": _load_brand_icon_data_url(),
+            "autoStart": get_autostart(),
+            "theme": self.theme,
+            "media": self.smtc.get_snapshot(include_cover=True),
+        }
+
+    def reset_all_config(self) -> dict[str, Any]:
+        self.config = reset_config()
+        self.update_backdrop()
+        self._broadcast_config_sync()
+        return {
+            "ok": True,
+            "config": self.config,
+            "customBgDataUrl": "",
+            "autoStart": get_autostart(),
+        }
+
     def shutdown(self) -> None:
         self._stop_event.set()
+        self.close_settings_window()
         if self._user_pref_handler is not None:
             try:
                 from Microsoft.Win32 import SystemEvents
@@ -578,16 +787,17 @@ class FluidCloudApp:
         self.config = save_config(partial)
         if isinstance(partial, dict) and any(
             k in partial
-            for k in ("liquidOpacity", "glassAlpha", "bgOpacity", "bgImageMode", "bgImagePath", "blur")
+            for k in ("liquidOpacity", "glassAlpha", "bgOpacity", "bgImageMode", "bgImagePath", "blur", "appearanceMode")
         ):
             self.update_backdrop(
                 self.config.get("liquidOpacity", self.config.get("glassAlpha")),
                 self.config.get("blur"),
             )
+        self._broadcast_config_sync()
         return self.config
 
-    def choose_bg_image(self) -> dict[str, Any]:
-        win = self.window
+    def choose_bg_image(self, from_settings: bool = False) -> dict[str, Any]:
+        win = (self.settings_window if (from_settings and self.settings_window is not None) else self.window)
         if win is None:
             return {"ok": False, "error": "no_window"}
         try:
@@ -611,6 +821,7 @@ class FluidCloudApp:
                 "bgRoiCard": {"cx": 0.5, "cy": 0.5, "zoom": 1.0},
             })
             self.update_backdrop()
+            self._broadcast_config_sync()
             return {"ok": True, "dataUrl": data_url, "config": self.config}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -624,6 +835,7 @@ class FluidCloudApp:
             "bgRoiCard": {"cx": 0.5, "cy": 0.5, "zoom": 1.0},
         })
         self.update_backdrop()
+        self._broadcast_config_sync()
         return {"ok": True, "config": self.config}
 
     def set_backdrop_visible(self, visible: bool) -> bool:
@@ -707,8 +919,27 @@ class _BridgeProxy:
     def update_backdrop_clip(self, x, y, w, h, radius): return self._app.update_backdrop_clip(x, y, w, h, radius)
     def get_window_rect(self): return self._app.get_window_rect()
     def reset_position(self): return self._app.reset_position()
+    def open_settings_window(self): return self._app.open_settings_window()
     def hide_window(self): return self._app.hide_window()
     def quit_app(self): return self._app.quit_app()
+
+
+class _SettingsBridgeProxy:
+    def __init__(self, app: FluidCloudApp) -> None:
+        self._app = app
+
+    def get_settings_payload(self): return self._app.get_settings_payload()
+    def update_config(self, partial): return self._app.update_config(partial)
+    def choose_bg_image(self): return self._app.choose_bg_image(from_settings=True)
+    def clear_bg_image(self): return self._app.clear_bg_image()
+    def set_autostart(self, enabled): return self._app.set_autostart(enabled)
+    def reset_position(self): return self._app.reset_position()
+    def reset_all_config(self): return self._app.reset_all_config()
+    def start_settings_drag(self): return self._app.start_settings_drag()
+    def begin_settings_drag(self): return self._app.begin_settings_drag()
+    def drag_settings_move(self): return self._app.drag_settings_move()
+    def end_settings_drag(self): return self._app.end_settings_drag()
+    def close_settings_window(self): return self._app.close_settings_window()
 
 
 def main() -> None:

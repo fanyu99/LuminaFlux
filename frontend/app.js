@@ -66,52 +66,6 @@
     nextBtn: document.getElementById("nextBtn"),
     openAppBtn: document.getElementById("openAppBtn"),
 
-    settingsPopover: document.getElementById("settingsPopover"),
-    settingsFlickable: document.getElementById("settingsFlickable"),
-    swatchBase: document.getElementById("swatchBase"),
-    swatchPrimary: document.getElementById("swatchPrimary"),
-    swatchSecondary: document.getElementById("swatchSecondary"),
-    swatchAccent: document.getElementById("swatchAccent"),
-    themeLabel: document.getElementById("themeLabel"),
-    themeCombo: document.getElementById("themeCombo"),
-    themeComboTrigger: document.getElementById("themeComboTrigger"),
-    themeComboDot: document.getElementById("themeComboDot"),
-    themeComboLabel: document.getElementById("themeComboLabel"),
-    themeComboMenu: document.getElementById("themeComboMenu"),
-    valBgModeLabel: document.getElementById("valBgModeLabel"),
-    bgModeSeg: document.getElementById("bgModeSeg"),
-    bgCustomActions: document.getElementById("bgCustomActions"),
-    chooseBgBtn: document.getElementById("chooseBgBtn"),
-    clearBgBtn: document.getElementById("clearBgBtn"),
-    roiEditor: document.getElementById("roiEditor"),
-    resetRoiBtn: document.getElementById("resetRoiBtn"),
-    roiPreviewStage: document.getElementById("roiPreviewStage"),
-    roiPreviewImg: document.getElementById("roiPreviewImg"),
-    roiCropBox: document.getElementById("roiCropBox"),
-    sliderRoiZoom: document.getElementById("sliderRoiZoom"),
-    valRoiZoom: document.getElementById("valRoiZoom"),
-    sliderBgOpacity: document.getElementById("sliderBgOpacity"),
-    valBgOpacity: document.getElementById("valBgOpacity"),
-    sliderLiquidOpacity: document.getElementById("sliderLiquidOpacity"),
-    valLiquidOpacity: document.getElementById("valLiquidOpacity"),
-    sliderBlur: document.getElementById("sliderBlur"),
-    sliderSpeed: document.getElementById("sliderSpeed"),
-    sliderRefract: document.getElementById("sliderRefract"),
-    sliderDispersion: document.getElementById("sliderDispersion"),
-    sliderGloss: document.getElementById("sliderGloss"),
-    sliderFrost: document.getElementById("sliderFrost"),
-    valBlur: document.getElementById("valBlur"),
-    valSpeed: document.getElementById("valSpeed"),
-    valRefract: document.getElementById("valRefract"),
-    valDispersion: document.getElementById("valDispersion"),
-    valGloss: document.getElementById("valGloss"),
-    valFrost: document.getElementById("valFrost"),
-    toggleLiquidDynamic: document.getElementById("toggleLiquidDynamic"),
-    toggleHoverExpand: document.getElementById("toggleHoverExpand"),
-    toggleFloatMotion: document.getElementById("toggleFloatMotion"),
-    toggleAutostart: document.getElementById("toggleAutostart"),
-    resetPosBtn: document.getElementById("resetPosBtn"),
-
     bubbleCover: document.getElementById("bubbleCover"),
     bubbleCoverFallback: document.getElementById("bubbleCoverFallback"),
     bubbleProgressRing: document.getElementById("bubbleProgressRing"),
@@ -126,6 +80,20 @@
     primary: [1.00, 0.22, 0.58],
     secondary: [1.00, 0.62, 0.12],
     accent: [0.48, 0.18, 1.00],
+  };
+
+  const PLASMA_LIGHT = {
+    base: [1.00, 0.94, 0.96],
+    primary: [1.00, 0.54, 0.71],
+    secondary: [0.72, 0.82, 1.00],
+    accent: [0.84, 0.71, 1.00],
+  };
+
+  const SYSTEM_LIGHT = {
+    base: [0.97, 0.96, 1.00],
+    primary: [0.55, 0.74, 0.98],
+    secondary: [0.68, 0.88, 0.98],
+    accent: [0.78, 0.72, 0.98],
   };
 
   const THEME_MODE_LABELS = {
@@ -145,6 +113,7 @@
   const state = {
     mode: "pill", // 'pill' | 'expanded' | 'bubble'
     config: {
+      appearanceMode: "system",
       themeMode: "plasma",
       glassAlpha: 0.78,
       liquidOpacity: 0.78,
@@ -168,15 +137,12 @@
     customBgDataUrl: "",
     bgImgNatural: { w: 0, h: 0 },
     bgActiveSrc: "",
-    roiEditTarget: "card", // 'card' | 'pill'
-    roiImgNatural: { w: 0, h: 0 },
-    roiPreviewBox: { left: 0, top: 0, w: 0, h: 0 },
     lastBackdropVisible: null,
     autoStart: false,
     systemTheme: null,
     coverPalette: null,
+    coverPaletteLight: null,
     extractedCoverKey: "",
-    comboOpen: false,
     bootstrapStarted: false,
     windowVisible: true,
     progressTimer: null,
@@ -204,7 +170,6 @@
     lyrics: { key: "", source: "none", lines: [] },
     activeLyricIdx: -1,
     sourceOpen: false,
-    settingsOpen: false,
 
     // Optimistic lock to prevent stale SMTC snapshot from reverting Play/Pause clicks
     pendingPlayUntil: 0,
@@ -418,14 +383,23 @@
     const accentL = 0.62;
 
     return {
-      base: hslToRgbNorm(primaryH, Math.min(0.65, primaryS * 0.7), 0.065),
-      primary: hslToRgbNorm(primaryH, primaryS, primaryL),
-      secondary: hslToRgbNorm(secondaryH, secondaryS, secondaryL),
-      accent: hslToRgbNorm(accentH, accentS, accentL),
+      dark: {
+        base: hslToRgbNorm(primaryH, Math.min(0.65, primaryS * 0.7), 0.065),
+        primary: hslToRgbNorm(primaryH, primaryS, primaryL),
+        secondary: hslToRgbNorm(secondaryH, secondaryS, secondaryL),
+        accent: hslToRgbNorm(accentH, accentS, accentL),
+      },
+      light: {
+        base: hslToRgbNorm(primaryH, 0.65, 0.96),
+        primary: hslToRgbNorm(primaryH, 0.66, 0.78),
+        secondary: hslToRgbNorm(secondaryH, 0.62, 0.82),
+        accent: hslToRgbNorm(accentH, 0.65, 0.86),
+      },
     };
   }
 
-  function systemThemeToLiquidPalette(sysTheme) {
+  function systemThemeToLiquidPalette(sysTheme, isDark = true) {
+    if (!isDark) return SYSTEM_LIGHT;
     if (!sysTheme) {
       return {
         base: [0.02, 0.05, 0.11],
@@ -442,22 +416,7 @@
     };
   }
 
-  function syncThemeComboUI(mode) {
-    const valid = THEME_MODE_LABELS[mode] ? mode : "plasma";
-    if (els.themeComboLabel) els.themeComboLabel.textContent = THEME_MODE_LABELS[valid];
-    if (els.themeComboDot) {
-      els.themeComboDot.className = `combo-dot dot-${valid}`;
-    }
-    if (els.themeComboMenu) {
-      els.themeComboMenu.querySelectorAll(".liquid-combo-option").forEach((opt) => {
-        const active = opt.dataset.value === valid;
-        opt.classList.toggle("active", active);
-        opt.setAttribute("aria-selected", active ? "true" : "false");
-      });
-    }
-  }
-
-  function applyResolvedPalette(palette, label, isDark = true) {
+  function applyResolvedPalette(palette, _label, isDark = true) {
     const root = document.documentElement.style;
     const baseBytes = rgbNormToBytes(palette.base);
     const priBytes = rgbNormToBytes(palette.primary);
@@ -474,39 +433,39 @@
     root.setProperty("--fab-text", "#ffffff");
     document.body.classList.toggle("theme-light", !isDark);
 
-    if (els.themeLabel) els.themeLabel.textContent = label;
-    if (els.swatchBase) els.swatchBase.style.background = rgbNormToCss(palette.base);
-    if (els.swatchPrimary) els.swatchPrimary.style.background = rgbNormToCss(palette.primary);
-    if (els.swatchSecondary) els.swatchSecondary.style.background = rgbNormToCss(palette.secondary);
-    if (els.swatchAccent) els.swatchAccent.style.background = rgbNormToCss(palette.accent);
-
     liquid.setPalette(palette);
+  }
+
+  function getEffectiveIsDark() {
+    const appMode = state.config.appearanceMode || "system";
+    if (appMode === "light") return false;
+    if (appMode === "dark") return true;
+    return state.systemTheme ? Boolean(state.systemTheme.isDark) : true;
   }
 
   function resolveAndApplyActiveTheme() {
     const mode = THEME_MODE_LABELS[state.config.themeMode] ? state.config.themeMode : "plasma";
-    syncThemeComboUI(mode);
+    const isDark = getEffectiveIsDark();
 
     if (mode === "plasma") {
-      applyResolvedPalette(PLASMA_PALETTE, "霓虹熔岩", true);
+      applyResolvedPalette(isDark ? PLASMA_PALETTE : PLASMA_LIGHT, "霓虹熔岩", isDark);
     } else if (mode === "adaptive") {
       const hasCover = Boolean(state.media.connected && state.media.cover && state.coverPalette);
       if (hasCover) {
-        applyResolvedPalette(state.coverPalette, "封面自适应", true);
+        applyResolvedPalette(isDark ? state.coverPalette : (state.coverPaletteLight || state.coverPalette), "封面自适应", isDark);
       } else {
-        const sys = state.systemTheme;
         applyResolvedPalette(
-          systemThemeToLiquidPalette(sys),
+          systemThemeToLiquidPalette(state.systemTheme, isDark),
           "自适应 · 系统主题",
-          sys ? Boolean(sys.isDark) : true
+          isDark
         );
       }
     } else {
       const sys = state.systemTheme;
       applyResolvedPalette(
-        systemThemeToLiquidPalette(sys),
+        systemThemeToLiquidPalette(sys, isDark),
         (sys && sys.label) || "Windows 系统主题",
-        sys ? Boolean(sys.isDark) : true
+        isDark
       );
     }
   }
@@ -521,6 +480,7 @@
     if (!coverSrc) {
       if (state.coverPalette !== null || state.extractedCoverKey !== "") {
         state.coverPalette = null;
+        state.coverPaletteLight = null;
         state.extractedCoverKey = "";
         if (state.config.themeMode === "adaptive") resolveAndApplyActiveTheme();
       }
@@ -534,9 +494,10 @@
     img.crossOrigin = "anonymous";
     img.onload = () => {
       try {
-        const palette = extractLiquidGlassPalette(img);
+        const extracted = extractLiquidGlassPalette(img);
         if (state.extractedCoverKey === key) {
-          state.coverPalette = palette;
+          state.coverPalette = extracted.dark;
+          state.coverPaletteLight = extracted.light;
           if (state.config.themeMode === "adaptive") resolveAndApplyActiveTheme();
         }
       } catch (err) {
@@ -549,7 +510,6 @@
   function applyFloatEnabled(enabled) {
     const on = Boolean(enabled);
     if (els.stage) els.stage.classList.toggle("is-paused", !on);
-    if (els.toggleFloatMotion) els.toggleFloatMotion.checked = on;
   }
 
   function normalizeRoi(roi) {
@@ -579,16 +539,6 @@
     return { cx, cy, zoom: r.zoom, drawW, drawH, visW, visH };
   }
 
-  function getActiveRoiKey(target) {
-    return target === "pill" ? "bgRoiPill" : "bgRoiCard";
-  }
-
-  function getRoiEditTargetBoxAspect() {
-    return state.roiEditTarget === "pill"
-      ? (SIZES.pill.w / SIZES.pill.h)
-      : (SIZES.cardBase.w / SIZES.cardBase.h);
-  }
-
   function layoutBgImage() {
     const imgEl = els.bgImageEl;
     if (!imgEl || !state.bgActiveSrc) return;
@@ -607,81 +557,6 @@
     imgEl.style.height = `${clamped.drawH.toFixed(2)}px`;
     imgEl.style.left = `${(cw / 2 - clamped.cx * clamped.drawW).toFixed(2)}px`;
     imgEl.style.top = `${(ch / 2 - clamped.cy * clamped.drawH).toFixed(2)}px`;
-  }
-
-  function renderRoiEditor() {
-    const editor = els.roiEditor;
-    if (!editor || editor.classList.contains("hidden")) return;
-    const stage = els.roiPreviewStage;
-    const previewImg = els.roiPreviewImg;
-    const cropBox = els.roiCropBox;
-    if (!stage || !previewImg || !cropBox) return;
-
-    const target = state.roiEditTarget === "pill" ? "pill" : "card";
-    const key = getActiveRoiKey(target);
-    const roi = normalizeRoi(state.config[key]);
-
-    editor.querySelectorAll(".roi-tab").forEach((btn) => {
-      const active = btn.dataset.target === target;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    });
-
-    if (els.sliderRoiZoom) els.sliderRoiZoom.value = roi.zoom.toFixed(2);
-    if (els.valRoiZoom) els.valRoiZoom.textContent = `${roi.zoom.toFixed(2)}x`;
-
-    const sw = stage.clientWidth || 0;
-    const sh = stage.clientHeight || 0;
-    const W = state.roiImgNatural.w || previewImg.naturalWidth || 0;
-    const H = state.roiImgNatural.h || previewImg.naturalHeight || 0;
-    if (sw <= 0 || sh <= 0 || W <= 0 || H <= 0) return;
-
-    // Fit entire image inside preview stage (contain)
-    const containScale = Math.min(sw / W, sh / H);
-    const dispW = W * containScale;
-    const dispH = H * containScale;
-    const imgLeft = (sw - dispW) / 2;
-    const imgTop = (sh - dispH) / 2;
-
-    previewImg.style.width = `${dispW.toFixed(2)}px`;
-    previewImg.style.height = `${dispH.toFixed(2)}px`;
-    previewImg.style.left = `${imgLeft.toFixed(2)}px`;
-    previewImg.style.top = `${imgTop.toFixed(2)}px`;
-    state.roiPreviewBox = { left: imgLeft, top: imgTop, w: dispW, h: dispH };
-
-    const targetAspect = getRoiEditTargetBoxAspect();
-    const clamped = clampRoiForAspect(roi, W, H, targetAspect, 1);
-    const cropW = clamped.visW * dispW;
-    const cropH = clamped.visH * dispH;
-    const cropLeft = imgLeft + (clamped.cx - clamped.visW / 2) * dispW;
-    const cropTop = imgTop + (clamped.cy - clamped.visH / 2) * dispH;
-
-    cropBox.style.width = `${cropW.toFixed(2)}px`;
-    cropBox.style.height = `${cropH.toFixed(2)}px`;
-    cropBox.style.left = `${cropLeft.toFixed(2)}px`;
-    cropBox.style.top = `${cropTop.toFixed(2)}px`;
-  }
-
-  function syncBgSettingsUI() {
-    const mode = BG_MODE_LABELS[state.config.bgImageMode] ? state.config.bgImageMode : "none";
-    if (els.valBgModeLabel) els.valBgModeLabel.textContent = BG_MODE_LABELS[mode];
-    if (els.bgModeSeg) {
-      els.bgModeSeg.querySelectorAll(".seg-btn").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.mode === mode);
-      });
-    }
-    const isCustom = mode === "custom";
-    const hasCustomImg = Boolean(state.customBgDataUrl);
-    if (els.bgCustomActions) els.bgCustomActions.classList.toggle("hidden", !isCustom);
-    if (els.clearBgBtn) els.clearBgBtn.classList.toggle("hidden", !(isCustom && hasCustomImg));
-    const showRoi = isCustom && hasCustomImg;
-    if (els.roiEditor) els.roiEditor.classList.toggle("hidden", !showRoi);
-    if (showRoi && els.roiPreviewImg && els.roiPreviewImg.getAttribute("src") !== state.customBgDataUrl) {
-      els.roiPreviewImg.src = state.customBgDataUrl;
-    }
-    if (showRoi) {
-      requestAnimationFrame(() => renderRoiEditor());
-    }
   }
 
   function syncBackgroundLayers() {
@@ -735,6 +610,7 @@
 
   function applyConfigToUI() {
     const c = state.config;
+    c.appearanceMode = ["system", "dark", "light"].includes(c.appearanceMode) ? c.appearanceMode : "system";
     c.themeMode = THEME_MODE_LABELS[c.themeMode] ? c.themeMode : "plasma";
     c.blur = Math.max(1.0, Number(c.blur) || 3.0);
     c.liquidOpacity = typeof c.liquidOpacity === "number"
@@ -756,28 +632,7 @@
     root.setProperty("--glass-bg-alpha", c.liquidOpacity.toFixed(3));
     root.setProperty("--glass-blur", `${c.blur.toFixed(1)}px`);
 
-    if (els.sliderBgOpacity) els.sliderBgOpacity.value = Math.round(c.bgOpacity * 100);
-    if (els.valBgOpacity) els.valBgOpacity.textContent = `${Math.round(c.bgOpacity * 100)}%`;
-    if (els.sliderLiquidOpacity) els.sliderLiquidOpacity.value = Math.round(c.liquidOpacity * 100);
-    if (els.valLiquidOpacity) els.valLiquidOpacity.textContent = `${Math.round(c.liquidOpacity * 100)}%`;
-    els.sliderBlur.value = c.blur;
-    if (els.sliderSpeed) els.sliderSpeed.value = c.liquidSpeed;
-    if (els.sliderRefract) els.sliderRefract.value = c.refract;
-    if (els.sliderDispersion) els.sliderDispersion.value = c.dispersion;
-    if (els.sliderGloss) els.sliderGloss.value = c.gloss;
-    if (els.sliderFrost) els.sliderFrost.value = c.frost;
-
-    els.valBlur.textContent = `${c.blur.toFixed(1)}px`;
-    if (els.valSpeed) els.valSpeed.textContent = c.liquidSpeed.toFixed(2);
-    if (els.valRefract) els.valRefract.textContent = c.refract.toFixed(2);
-    if (els.valDispersion) els.valDispersion.textContent = c.dispersion.toFixed(2);
-    if (els.valGloss) els.valGloss.textContent = c.gloss.toFixed(2);
-    if (els.valFrost) els.valFrost.textContent = c.frost.toFixed(2);
-
-    if (els.toggleLiquidDynamic) els.toggleLiquidDynamic.checked = c.liquidDynamic;
-    els.toggleHoverExpand.checked = Boolean(c.hoverExpand);
     applyFloatEnabled(c.floatEnabled !== false);
-    els.toggleAutostart.checked = Boolean(state.autoStart);
     els.pinBtn.classList.toggle("active", Boolean(c.pinned));
     els.lyricsToggleBtn.classList.toggle("active", Boolean(c.showLyricsPanel));
     els.lyricsPanel.classList.toggle("hidden", !c.showLyricsPanel);
@@ -792,7 +647,6 @@
       frost: c.frost,
       liquidDynamic: c.liquidDynamic,
     });
-    syncBgSettingsUI();
     syncBackgroundLayers();
     resolveAndApplyActiveTheme();
   }
@@ -942,10 +796,7 @@
 
     if (nextMode !== "expanded") {
       state.sourceOpen = false;
-      state.settingsOpen = false;
       els.sourcePopover.classList.add("hidden");
-      els.settingsPopover.classList.add("hidden");
-      els.settingsBtn.classList.remove("active");
     }
 
     syncWindowSizeAnchoredCenter();
@@ -1249,11 +1100,11 @@
   // Hover expand / idle collapse (Dynamic Island rhythm)
   function scheduleCollapse() {
     clearTimeout(state.idleCollapseTimer);
-    if (state.mode !== "expanded" || state.config.pinned || state.settingsOpen || state.sourceOpen || state.isDragging) {
+    if (state.mode !== "expanded" || state.config.pinned || state.sourceOpen || state.isDragging) {
       return;
     }
     state.idleCollapseTimer = setTimeout(() => {
-      if (!state.isPointerInside && !state.config.pinned && !state.settingsOpen && !state.sourceOpen && !state.isDragging) {
+      if (!state.isPointerInside && !state.config.pinned && !state.sourceOpen && !state.isDragging) {
         setMode("pill");
       }
     }, 2500);
@@ -1467,9 +1318,6 @@
     e.stopPropagation();
     state.sourceOpen = !state.sourceOpen;
     if (state.sourceOpen) {
-      state.settingsOpen = false;
-      els.settingsPopover.classList.add("hidden");
-      els.settingsBtn.classList.remove("active");
       renderSourceList();
     }
     els.sourcePopover.classList.toggle("hidden", !state.sourceOpen);
@@ -1478,18 +1326,17 @@
 
   els.settingsBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    state.settingsOpen = !state.settingsOpen;
-    if (state.settingsOpen) {
+    if (state.sourceOpen) {
       state.sourceOpen = false;
       els.sourcePopover.classList.add("hidden");
+      syncWindowSizeAnchoredCenter();
     }
-    els.settingsBtn.classList.toggle("active", state.settingsOpen);
-    els.settingsPopover.classList.toggle("hidden", !state.settingsOpen);
-    if (state.settingsOpen) {
-      syncBgSettingsUI();
-      requestAnimationFrame(() => renderRoiEditor());
+    const a = api();
+    if (a && a.open_settings_window) {
+      a.open_settings_window().catch(() => {});
+    } else {
+      showToast("请在桌面客户端中打开独立设置窗口");
     }
-    syncWindowSizeAnchoredCenter();
   });
 
   // Seek slider (active only if SMTC exposes seek)
@@ -1507,141 +1354,7 @@
     if (a && a.seek_to) a.seek_to(sec).catch(() => {});
   });
 
-  // Flickable drag-momentum scrolling for compact settings card
-  (function setupSettingsFlickable() {
-    const el = els.settingsFlickable;
-    if (!el) return;
-    let flicking = false;
-    let startY = 0;
-    let lastY = 0;
-    let lastTime = 0;
-    let vel = 0;
-    let inertiaId = 0;
-
-    function stopInertia() {
-      if (inertiaId) {
-        cancelAnimationFrame(inertiaId);
-        inertiaId = 0;
-      }
-    }
-
-    function runInertia() {
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-      if (Math.abs(vel) < 8) {
-        inertiaId = 0;
-        return;
-      }
-      const prev = el.scrollTop;
-      el.scrollTop -= vel * dt;
-      if (el.scrollTop === prev) {
-        inertiaId = 0;
-        return;
-      }
-      vel *= Math.pow(0.05, dt);
-      inertiaId = requestAnimationFrame(runInertia);
-    }
-
-    el.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      if (e.target.closest("input, button, .mood-switch, .liquid-combo, .liquid-combo-menu, .roi-editor")) return;
-      stopInertia();
-      flicking = true;
-      startY = lastY = e.clientY;
-      lastTime = performance.now();
-      vel = 0;
-      el.classList.add("is-flicking");
-      try { el.setPointerCapture(e.pointerId); } catch (_) {}
-    });
-
-    el.addEventListener("pointermove", (e) => {
-      if (!flicking) return;
-      const now = performance.now();
-      const dy = e.clientY - lastY;
-      const dt = Math.max(0.004, (now - lastTime) / 1000);
-      el.scrollTop -= dy;
-      vel = (dy / dt) * 0.7 + vel * 0.3;
-      lastY = e.clientY;
-      lastTime = now;
-    });
-
-    const endFlick = () => {
-      if (!flicking) return;
-      flicking = false;
-      el.classList.remove("is-flicking");
-      if (Math.abs(lastY - startY) > 4 && Math.abs(vel) > 40) {
-        lastTime = performance.now();
-        inertiaId = requestAnimationFrame(runInertia);
-      }
-    };
-
-    el.addEventListener("pointerup", endFlick);
-    el.addEventListener("pointercancel", endFlick);
-    el.addEventListener("wheel", stopInertia, { passive: true });
-  })();
-
-  // Liquid Glass Theme Mode ComboBox
-  (function setupThemeComboBox() {
-    const combo = els.themeCombo;
-    const trigger = els.themeComboTrigger;
-    const menu = els.themeComboMenu;
-    if (!combo || !trigger || !menu) return;
-
-    function setComboOpen(open) {
-      state.comboOpen = Boolean(open);
-      combo.classList.toggle("open", state.comboOpen);
-      trigger.setAttribute("aria-expanded", state.comboOpen ? "true" : "false");
-    }
-
-    function chooseMode(mode) {
-      if (!THEME_MODE_LABELS[mode]) return;
-      state.config.themeMode = mode;
-      persistConfig({ themeMode: mode }, true);
-      resolveAndApplyActiveTheme();
-      setComboOpen(false);
-      showToast(`已切换为「${THEME_MODE_LABELS[mode]}」`);
-    }
-
-    trigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setComboOpen(!state.comboOpen);
-    });
-
-    trigger.addEventListener("keydown", (e) => {
-      const order = ["plasma", "adaptive", "system"];
-      const idx = Math.max(0, order.indexOf(state.config.themeMode));
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        setComboOpen(!state.comboOpen);
-      } else if (e.key === "Escape") {
-        setComboOpen(false);
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        if (!state.comboOpen) setComboOpen(true);
-        else chooseMode(order[(idx + 1) % order.length]);
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        if (!state.comboOpen) setComboOpen(true);
-        else chooseMode(order[(idx - 1 + order.length) % order.length]);
-      }
-    });
-
-    menu.querySelectorAll(".liquid-combo-option").forEach((opt) => {
-      opt.addEventListener("click", (e) => {
-        e.stopPropagation();
-        chooseMode(opt.dataset.value);
-      });
-    });
-
-    document.addEventListener("pointerdown", (e) => {
-      if (state.comboOpen && !combo.contains(e.target)) {
-        setComboOpen(false);
-      }
-    });
-  })();
-
-  // Background image layers & embedded ROI editor
+  // Background image resize observer
   if (els.bgImageEl) {
     els.bgImageEl.addEventListener("load", () => {
       state.bgImgNatural = {
@@ -1657,259 +1370,6 @@
     bgRo.observe(els.shell);
   }
 
-  if (els.roiPreviewImg) {
-    els.roiPreviewImg.addEventListener("load", () => {
-      state.roiImgNatural = {
-        w: els.roiPreviewImg.naturalWidth || 0,
-        h: els.roiPreviewImg.naturalHeight || 0,
-      };
-      renderRoiEditor();
-    });
-  }
-
-  if (els.bgModeSeg) {
-    els.bgModeSeg.querySelectorAll(".seg-btn").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const mode = btn.dataset.mode;
-        if (!BG_MODE_LABELS[mode]) return;
-        state.config.bgImageMode = mode;
-        persistConfig({ bgImageMode: mode }, true);
-        syncBgSettingsUI();
-        syncBackgroundLayers();
-        syncWindowSizeAnchoredCenter();
-        showToast(`底图模式：${BG_MODE_LABELS[mode]}`);
-      });
-    });
-  }
-
-  if (els.chooseBgBtn) {
-    els.chooseBgBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const a = api();
-      if (!a || !a.choose_bg_image) return;
-      try {
-        const res = await a.choose_bg_image();
-        if (res && res.ok) {
-          state.customBgDataUrl = res.dataUrl || "";
-          state.bgImgNatural = { w: 0, h: 0 };
-          state.roiImgNatural = { w: 0, h: 0 };
-          if (res.config) state.config = { ...state.config, ...res.config };
-          state.config.bgImageMode = "custom";
-          state.config.bgRoiPill = { ...DEFAULT_ROI };
-          state.config.bgRoiCard = { ...DEFAULT_ROI };
-          syncBgSettingsUI();
-          syncBackgroundLayers();
-          syncWindowSizeAnchoredCenter();
-          showToast("已更换背景图片");
-        } else if (res && res.error) {
-          showToast("选择图片失败");
-        }
-      } catch (_) {
-        showToast("选择图片失败");
-      }
-    });
-  }
-
-  if (els.clearBgBtn) {
-    els.clearBgBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const a = api();
-      if (!a || !a.clear_bg_image) return;
-      try {
-        const res = await a.clear_bg_image();
-        if (res && res.ok) {
-          state.customBgDataUrl = "";
-          state.bgImgNatural = { w: 0, h: 0 };
-          state.roiImgNatural = { w: 0, h: 0 };
-          if (res.config) state.config = { ...state.config, ...res.config };
-          syncBgSettingsUI();
-          syncBackgroundLayers();
-          syncWindowSizeAnchoredCenter();
-          showToast("已清除自定义图片");
-        }
-      } catch (_) {}
-    });
-  }
-
-  (function setupRoiEditor() {
-    const editor = els.roiEditor;
-    const stage = els.roiPreviewStage;
-    if (!editor || !stage) return;
-
-    function updateActiveRoi(partial, immediate = false) {
-      const key = getActiveRoiKey(state.roiEditTarget);
-      const cur = normalizeRoi(state.config[key]);
-      const W = state.roiImgNatural.w || (els.roiPreviewImg && els.roiPreviewImg.naturalWidth) || 0;
-      const H = state.roiImgNatural.h || (els.roiPreviewImg && els.roiPreviewImg.naturalHeight) || 0;
-      const merged = normalizeRoi({ ...cur, ...partial });
-      const clamped = clampRoiForAspect(merged, W, H, getRoiEditTargetBoxAspect(), 1);
-      const next = {
-        cx: Number(clamped.cx.toFixed(4)),
-        cy: Number(clamped.cy.toFixed(4)),
-        zoom: Number(clamped.zoom.toFixed(2)),
-      };
-      state.config[key] = next;
-      renderRoiEditor();
-      layoutBgImage();
-      persistConfig({ [key]: next }, immediate);
-    }
-
-    editor.querySelectorAll(".roi-tab").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const target = btn.dataset.target === "pill" ? "pill" : "card";
-        state.roiEditTarget = target;
-        renderRoiEditor();
-      });
-    });
-
-    if (els.resetRoiBtn) {
-      els.resetRoiBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        updateActiveRoi({ ...DEFAULT_ROI }, true);
-        showToast(state.roiEditTarget === "pill" ? "已重置胶囊显示区域" : "已重置卡片显示区域");
-      });
-    }
-
-    if (els.sliderRoiZoom) {
-      els.sliderRoiZoom.addEventListener("input", (e) => {
-        const val = parseFloat(e.target.value);
-        if (!isFinite(val)) return;
-        updateActiveRoi({ zoom: val }, false);
-      });
-    }
-
-    let dragging = false;
-    let startX = 0;
-    let startY = 0;
-    let startCx = 0.5;
-    let startCy = 0.5;
-
-    stage.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.stopPropagation();
-      const key = getActiveRoiKey(state.roiEditTarget);
-      const roi = normalizeRoi(state.config[key]);
-      dragging = true;
-      startX = e.clientX;
-      startY = e.clientY;
-      startCx = roi.cx;
-      startCy = roi.cy;
-      stage.classList.add("is-dragging");
-      try { stage.setPointerCapture(e.pointerId); } catch (_) {}
-    });
-
-    stage.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      e.stopPropagation();
-      const pb = state.roiPreviewBox;
-      if (pb.w <= 0 || pb.h <= 0) return;
-      const dx = (e.clientX - startX) / pb.w;
-      const dy = (e.clientY - startY) / pb.h;
-      updateActiveRoi({ cx: startCx + dx, cy: startCy + dy }, false);
-    });
-
-    const endRoiDrag = (e) => {
-      if (!dragging) return;
-      if (e) e.stopPropagation();
-      dragging = false;
-      stage.classList.remove("is-dragging");
-      const key = getActiveRoiKey(state.roiEditTarget);
-      persistConfig({ [key]: state.config[key] }, true);
-    };
-    stage.addEventListener("pointerup", endRoiDrag);
-    stage.addEventListener("pointercancel", endRoiDrag);
-
-    stage.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const key = getActiveRoiKey(state.roiEditTarget);
-      const cur = normalizeRoi(state.config[key]);
-      const delta = e.deltaY < 0 ? 0.12 : -0.12;
-      updateActiveRoi({ zoom: cur.zoom + delta }, false);
-    }, { passive: false });
-  })();
-
-  // Settings sliders & Liquid Glass Sad-to-Happy toggles
-  if (els.sliderBgOpacity) {
-    els.sliderBgOpacity.addEventListener("input", (e) => {
-      const val = Math.max(0, Math.min(1, parseInt(e.target.value, 10) / 100));
-      state.config.bgOpacity = val;
-      if (els.valBgOpacity) els.valBgOpacity.textContent = `${Math.round(val * 100)}%`;
-      syncBackgroundLayers();
-      persistConfig({ bgOpacity: val });
-    });
-  }
-  if (els.sliderLiquidOpacity) {
-    els.sliderLiquidOpacity.addEventListener("input", (e) => {
-      const val = Math.max(0, Math.min(1, parseInt(e.target.value, 10) / 100));
-      state.config.liquidOpacity = val;
-      state.config.glassAlpha = val;
-      if (els.valLiquidOpacity) els.valLiquidOpacity.textContent = `${Math.round(val * 100)}%`;
-      document.documentElement.style.setProperty("--glass-bg-alpha", val.toFixed(3));
-      syncBackgroundLayers();
-      persistConfig({ liquidOpacity: val, glassAlpha: val });
-    });
-  }
-  els.sliderBlur.addEventListener("input", (e) => {
-    const val = Math.max(1.0, parseFloat(e.target.value) || 1.0);
-    els.valBlur.textContent = `${val.toFixed(1)}px`;
-    document.documentElement.style.setProperty("--glass-blur", `${val.toFixed(1)}px`);
-    persistConfig({ blur: val });
-  });
-  function bindLiquidSlider(sliderEl, labelEl, configKey) {
-    if (!sliderEl) return;
-    sliderEl.addEventListener("input", (e) => {
-      const val = parseFloat(e.target.value);
-      if (!isFinite(val)) return;
-      if (labelEl) labelEl.textContent = val.toFixed(2);
-      liquid.setParams({ [configKey]: val });
-      persistConfig({ [configKey]: val });
-    });
-  }
-  bindLiquidSlider(els.sliderSpeed, els.valSpeed, "liquidSpeed");
-  bindLiquidSlider(els.sliderRefract, els.valRefract, "refract");
-  bindLiquidSlider(els.sliderDispersion, els.valDispersion, "dispersion");
-  bindLiquidSlider(els.sliderGloss, els.valGloss, "gloss");
-  bindLiquidSlider(els.sliderFrost, els.valFrost, "frost");
-
-  if (els.toggleLiquidDynamic) {
-    els.toggleLiquidDynamic.addEventListener("change", (e) => {
-      const enabled = Boolean(e.target.checked);
-      liquid.setParams({ liquidDynamic: enabled });
-      persistConfig({ liquidDynamic: enabled });
-      showToast(enabled ? "已开启液态动态背景" : "已暂停液态动态背景");
-    });
-  }
-  els.toggleHoverExpand.addEventListener("change", (e) => {
-    persistConfig({ hoverExpand: Boolean(e.target.checked) });
-  });
-  if (els.toggleFloatMotion) {
-    els.toggleFloatMotion.addEventListener("change", (e) => {
-      const enabled = Boolean(e.target.checked);
-      applyFloatEnabled(enabled);
-      persistConfig({ floatEnabled: enabled });
-      showToast(enabled ? "已恢复反重力悬浮" : "已暂停反重力悬浮");
-    });
-  }
-  els.toggleAutostart.addEventListener("change", async (e) => {
-    const a = api();
-    if (a && a.set_autostart) {
-      state.autoStart = await a.set_autostart(Boolean(e.target.checked));
-      e.target.checked = state.autoStart;
-      showToast(state.autoStart ? "已开启开机自启" : "已关闭开机自启");
-    }
-  });
-  els.resetPosBtn.addEventListener("click", async () => {
-    const a = api();
-    if (a && a.reset_position) {
-      const rect = await a.reset_position();
-      if (rect) state.winRect = rect;
-      showToast("已重置到屏幕顶部居中");
-    }
-  });
-
   // Backend push hooks
   window.__onWindowVisibility = (event) => {
     state.windowVisible = Boolean(event.visible);
@@ -1920,6 +1380,21 @@
       if (payload.lyrics) applyLyricsUpdate(payload.lyrics);
     }
     syncVisibility();
+  };
+
+  window.__onConfigSync = (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.config && typeof payload.config === "object") {
+      state.config = { ...state.config, ...payload.config };
+    }
+    if (typeof payload.customBgDataUrl === "string" && payload.customBgDataUrl !== state.customBgDataUrl) {
+      state.customBgDataUrl = payload.customBgDataUrl;
+      state.bgImgNatural = { w: 0, h: 0 };
+    }
+    if (typeof payload.autoStart === "boolean") {
+      state.autoStart = payload.autoStart;
+    }
+    applyConfigToUI();
   };
 
   function syncVisibility() {
@@ -1942,14 +1417,14 @@
     if (cmd === "mode_pill") setMode("pill");
     else if (cmd === "mode_expanded") setMode("expanded");
     else if (cmd === "mode_bubble") setMode("bubble");
-    else if (cmd === "open_settings") {
-      setMode("expanded");
-      state.settingsOpen = true;
-      els.settingsPopover.classList.remove("hidden");
-      els.settingsBtn.classList.add("active");
-      syncWindowSizeAnchoredCenter();
-    } else if (cmd === "reset_position") {
-      els.resetPosBtn.click();
+    else if (cmd === "reset_position") {
+      const a = api();
+      if (a && a.reset_position) {
+        a.reset_position().then((rect) => {
+          if (rect) state.winRect = rect;
+          showToast("已重置到屏幕顶部居中");
+        }).catch(() => {});
+      }
     }
   };
 
@@ -1958,8 +1433,6 @@
     setBgOpacity: (val) => {
       const v = Math.max(0, Math.min(1, Number(val) || 0));
       state.config.bgOpacity = v;
-      if (els.sliderBgOpacity) els.sliderBgOpacity.value = Math.round(v * 100);
-      if (els.valBgOpacity) els.valBgOpacity.textContent = `${Math.round(v * 100)}%`;
       syncBackgroundLayers();
       persistConfig({ bgOpacity: v });
     },
@@ -1967,8 +1440,6 @@
       const v = Math.max(0, Math.min(1, Number(val) || 0));
       state.config.liquidOpacity = v;
       state.config.glassAlpha = v;
-      if (els.sliderLiquidOpacity) els.sliderLiquidOpacity.value = Math.round(v * 100);
-      if (els.valLiquidOpacity) els.valLiquidOpacity.textContent = `${Math.round(v * 100)}%`;
       document.documentElement.style.setProperty("--glass-bg-alpha", v.toFixed(3));
       syncBackgroundLayers();
       persistConfig({ liquidOpacity: v, glassAlpha: v });
@@ -1976,9 +1447,7 @@
     setBackgroundImage: (src) => {
       state.customBgDataUrl = src ? String(src) : "";
       state.bgImgNatural = { w: 0, h: 0 };
-      state.roiImgNatural = { w: 0, h: 0 };
       state.config.bgImageMode = src ? "custom" : "none";
-      syncBgSettingsUI();
       syncBackgroundLayers();
     },
     setParams: (params = {}) => {
