@@ -1,14 +1,13 @@
-"""Local Agent quota query engine: built-in tool parsers, Python scripts, and CLI commands."""
+"""Local Agent quota query engine: CLI commands with built-in claude / codex / antigravity presets."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import shlex
+import shutil
 import subprocess
-import sys
-from typing import Any
+from typing import Any, Callable
 
 from backend.quota_js_runner import QuotaJSRunner
 from backend.quota_models import (
@@ -19,43 +18,7 @@ from backend.quota_models import (
 )
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-
-def _parse_timestamp(value: Any) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        ts = float(value)
-        # Heuristic: milliseconds epoch
-        if ts > 1e12:
-            ts /= 1000.0
-        try:
-            return datetime.fromtimestamp(ts, tz=timezone.utc)
-        except (OSError, OverflowError, ValueError):
-            return None
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        try:
-            dt = datetime.fromisoformat(text)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt
-        except ValueError:
-            return None
-    return None
-
-
-def _to_int(value: Any) -> int:
-    if value is None or isinstance(value, bool):
-        return 0
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return 0
+DEFAULT_CLI_TIMEOUT = 60.0
 
 
 def _to_float(value: Any) -> float | None:
@@ -67,382 +30,207 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
-def _iter_files(root_dir: Path, extensions: tuple[str, ...]) -> list[Path]:
-    if not root_dir.exists():
-        return []
-    files: list[Path] = []
-    if root_dir.is_file():
-        if root_dir.suffix.lower() in extensions:
-            files.append(root_dir)
-        return files
-    for dirpath, _dirnames, filenames in os.walk(root_dir):
-        for fname in filenames:
-            if fname.lower().endswith(extensions):
-                files.append(Path(dirpath) / fname)
-    return files
-
-
-def _resolve_total_limit(cfg: dict[str, Any]) -> float | None:
-    extra_cfg = cfg.get("extraConfig")
-    if isinstance(extra_cfg, dict):
-        limit = _to_float(extra_cfg.get("totalLimit"))
-        if limit is not None and limit > 0:
-            return limit
-    return None
-
-
 # ---------------------------------------------------------------------------
-# Built-in Local Parsers
+# CLI output adapters (stdout JSON -> quota fields)
 # ---------------------------------------------------------------------------
 
-def _parse_claude_code(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    data_dir = Path(cfg.get("dataDir") or (Path.home() / ".claude" / "projects")).expanduser()
-    files = _iter_files(data_dir, (".jsonl",))
-    now = datetime.now(tz=timezone.utc)
-    cutoff_5h = now - timedelta(hours=5)
-    cutoff_7d = now - timedelta(days=7)
+def _format_reset_in(reset_time: str) -> str:
+    text = str(reset_time or "").strip()
+    if not text:
+        return ""
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        secs = int((dt - datetime.now(timezone.utc)).total_seconds())
+    except ValueError:
+        return ""
+    if secs <= 0:
+        return "Resetting soon"
+    total_mins = max(1, (secs + 59) // 60)
+    days, rem = divmod(total_mins, 24 * 60)
+    hours, mins = divmod(rem, 60)
+    if days > 0:
+        return f"Resets in {days}d {hours}h"
+    if hours > 0:
+        return f"Resets in {hours}h {mins}m"
+    return f"Resets in {mins}m"
 
-    total_tokens = 0
-    tokens_5h = 0
-    tokens_7d = 0
-    records = 0
 
-    for fp in files:
-        try:
-            with fp.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
-                    usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else obj.get("usage")
-                    if not isinstance(usage, dict):
-                        continue
-                    step_tokens = (
-                        _to_int(usage.get("input_tokens"))
-                        + _to_int(usage.get("output_tokens"))
-                        + _to_int(usage.get("cache_read_input_tokens"))
-                        + _to_int(usage.get("cache_creation_input_tokens"))
-                    )
-                    if step_tokens <= 0:
-                        continue
-                    records += 1
-                    total_tokens += step_tokens
-                    ts = _parse_timestamp(obj.get("timestamp") or msg.get("timestamp"))
-                    if ts is not None:
-                        if ts >= cutoff_5h:
-                            tokens_5h += step_tokens
-                        if ts >= cutoff_7d:
-                            tokens_7d += step_tokens
-        except OSError:
+def _window_label(window: str, fallback: str) -> str:
+    w = window.lower()
+    if w == "5h":
+        return "5h limit"
+    if w == "weekly":
+        return "Weekly limit"
+    return fallback or window
+
+
+def _adapt_antigravity(parsed: Any, _stdout: str) -> dict[str, Any]:
+    """`agy usage --json`: groups[].buckets[] with `remaining_fraction`."""
+    data: Any = parsed
+    if isinstance(parsed, dict) and isinstance(parsed.get("command"), dict):
+        data = parsed["command"].get("data")
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        raise QuotaScriptError("agy usage output has no quota groups.")
+
+    entries: list[tuple[float, str]] = []
+    structured_groups: list[dict[str, Any]] = []
+    for group in groups:
+        if not isinstance(group, dict):
             continue
+        gname = str(group.get("name") or "").strip()
+        group_limits: list[dict[str, Any]] = []
+        for bucket in group.get("buckets") or []:
+            if not isinstance(bucket, dict):
+                continue
+            frac = _to_float(bucket.get("remaining_fraction"))
+            if frac is None:
+                continue
+            pct = max(0.0, min(100.0, frac * 100.0))
+            window = str(bucket.get("window") or "").strip()
+            bname = str(bucket.get("name") or "").strip()
+            reset_time = str(bucket.get("reset_time") or "").strip()
+            label = _window_label(window, bname)
+            group_limits.append({
+                "label": label,
+                "window": window,
+                "resetTime": reset_time,
+                "resetText": _format_reset_in(reset_time),
+                "percent": round(pct, 1),
+            })
+            entries.append((pct, f"{gname} {window or bname}: {int(round(pct))}%".strip()))
+        if group_limits:
+            structured_groups.append({"name": gname, "limits": group_limits})
 
-    total_limit = _resolve_total_limit(cfg)
-    raw_summary = {
-        "dataDir": str(data_dir),
-        "filesScanned": len(files),
-        "records": records,
-        "totalTokens": total_tokens,
-        "tokens5h": tokens_5h,
-        "tokens7d": tokens_7d,
-    }
-    extra = f"5h: {tokens_5h:,} tok · 7d: {tokens_7d:,} tok"
-    extracted: dict[str, Any] = {
+    if not entries or not structured_groups:
+        raise QuotaScriptError("agy usage output has no quota buckets.")
+
+    # Prioritize the first model group's 5-hour limit; fall back to its first limit.
+    first_limits = structured_groups[0]["limits"]
+    primary_limit = next(
+        (lim for lim in first_limits if lim["window"].lower() == "5h" or "5h" in lim["label"].lower()),
+        first_limits[0],
+    )
+    return {
         "isValid": True,
-        "planName": "Claude Code Local",
-        "used": float(total_tokens),
-        "total": total_limit,
-        "remaining": max(0.0, total_limit - total_tokens) if total_limit is not None else None,
-        "unit": "tokens",
-        "extra": extra,
+        "planName": "Antigravity",
+        "percent": primary_limit["percent"],
+        "unit": "%",
+        "extra": " · ".join(e[1] for e in entries),
+        "groups": structured_groups,
     }
-    return extracted, raw_summary
 
 
-def _parse_codex(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    data_dir = Path(cfg.get("dataDir") or (Path.home() / ".codex" / "sessions")).expanduser()
-    files = _iter_files(data_dir, (".jsonl",))
-
-    total_tokens = 0
-    records = 0
-    latest_rate_limits: dict[str, Any] | None = None
-    latest_rl_ts: datetime | None = None
-
-    for fp in files:
-        try:
-            with fp.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
-                    event_type = str(payload.get("type") or obj.get("type") or "").lower()
-                    ts = _parse_timestamp(obj.get("timestamp") or payload.get("timestamp"))
-
-                    # Token usage extraction
-                    info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
-                    usage = (
-                        info.get("last_token_usage")
-                        if isinstance(info.get("last_token_usage"), dict)
-                        else payload.get("usage")
-                    )
-                    if isinstance(usage, dict):
-                        step_total = _to_int(usage.get("total_tokens"))
-                        if step_total <= 0:
-                            step_total = _to_int(usage.get("input_tokens")) + _to_int(usage.get("output_tokens"))
-                        if step_total > 0:
-                            total_tokens += step_total
-                            records += 1
-                    elif event_type == "token_count" and isinstance(info.get("total_token_usage"), dict):
-                        ttu = info["total_token_usage"]
-                        step_total = _to_int(ttu.get("total_tokens"))
-                        if step_total > total_tokens:
-                            total_tokens = step_total
-                            records += 1
-
-                    # Rate limit extraction
-                    rl = payload.get("rate_limits") if isinstance(payload.get("rate_limits"), dict) else None
-                    if rl:
-                        if latest_rl_ts is None or (ts is not None and ts >= latest_rl_ts):
-                            latest_rate_limits = rl
-                            latest_rl_ts = ts
-        except OSError:
-            continue
-
-    extra_parts: list[str] = []
-    percent: float | None = None
-    if latest_rate_limits:
-        for label, key in (("5h", "primary"), ("7d", "secondary")):
-            win = latest_rate_limits.get(key)
-            if isinstance(win, dict):
-                used_pct = _to_float(win.get("used_percent"))
-                if used_pct is not None:
-                    rem_pct = max(0.0, min(100.0, 100.0 - used_pct))
-                    if percent is None:
-                        percent = rem_pct
-                    extra_parts.append(f"{label}: {int(round(rem_pct))}%")
-    if not extra_parts:
-        extra_parts.append(f"累计: {total_tokens:,} tok")
-
-    total_limit = _resolve_total_limit(cfg)
-    raw_summary = {
-        "dataDir": str(data_dir),
-        "filesScanned": len(files),
-        "records": records,
-        "totalTokens": total_tokens,
-        "rateLimits": latest_rate_limits,
-    }
-    extracted: dict[str, Any] = {
+def _adapt_claude(parsed: Any, _stdout: str) -> dict[str, Any]:
+    """`ccusage blocks --active --json` (active 5-hour billing block)."""
+    blocks = parsed.get("blocks") if isinstance(parsed, dict) else None
+    if not isinstance(blocks, list):
+        raise QuotaScriptError("ccusage output has no `blocks` list.")
+    active = next((b for b in blocks if isinstance(b, dict) and b.get("isActive")), None)
+    if active is None:
+        return {"isValid": True, "planName": "Claude Code", "used": 0, "unit": "tokens", "extra": "当前无活跃 5 小时窗口"}
+    cost = _to_float(active.get("costUSD"))
+    end = str(active.get("endTime") or "").strip()
+    extra = []
+    if cost is not None:
+        extra.append(f"${cost:.2f}")
+    if end:
+        extra.append(f"重置 {end}")
+    return {
         "isValid": True,
-        "planName": "Codex Local",
-        "used": float(total_tokens),
-        "total": total_limit,
-        "remaining": max(0.0, total_limit - total_tokens) if total_limit is not None else None,
+        "planName": "Claude Code",
+        "used": _to_float(active.get("totalTokens")) or 0,
         "unit": "tokens",
-        "percent": percent,
-        "extra": " · ".join(extra_parts),
+        "extra": " · ".join(extra),
     }
-    return extracted, raw_summary
 
 
-def _sum_gemini_tokens_from_obj(obj: Any) -> tuple[int, int]:
-    """Return `(token_sum, record_count)` extracted recursively from a Gemini JSON object."""
-    tokens = 0
-    count = 0
-    if isinstance(obj, dict):
-        if "promptTokenCount" in obj or "candidatesTokenCount" in obj or "totalTokenCount" in obj:
-            tot = _to_int(obj.get("totalTokenCount"))
-            if tot <= 0:
-                tot = _to_int(obj.get("promptTokenCount")) + _to_int(obj.get("candidatesTokenCount"))
-            if tot > 0:
-                tokens += tot
-                count += 1
-        elif "input_tokens" in obj or "output_tokens" in obj:
-            tot = _to_int(obj.get("input_tokens")) + _to_int(obj.get("output_tokens"))
-            if tot > 0:
-                tokens += tot
-                count += 1
-        else:
-            for v in obj.values():
-                if isinstance(v, (dict, list)):
-                    t, c = _sum_gemini_tokens_from_obj(v)
-                    tokens += t
-                    count += c
-    elif isinstance(obj, list):
-        for item in obj:
-            t, c = _sum_gemini_tokens_from_obj(item)
-            tokens += t
-            count += c
-    return tokens, count
-
-
-def _parse_gemini_cli(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    data_dir = Path(cfg.get("dataDir") or (Path.home() / ".gemini" / "tmp")).expanduser()
-    files = _iter_files(data_dir, (".json", ".jsonl"))
-    total_tokens = 0
-    records = 0
-
-    for fp in files:
-        try:
-            if fp.suffix.lower() == ".jsonl":
-                with fp.open("r", encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            obj = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        t, c = _sum_gemini_tokens_from_obj(obj)
-                        total_tokens += t
-                        records += c
-            else:
-                text = fp.read_text(encoding="utf-8", errors="replace")
-                if not text.strip():
-                    continue
-                try:
-                    obj = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                t, c = _sum_gemini_tokens_from_obj(obj)
-                total_tokens += t
-                records += c
-        except OSError:
-            continue
-
-    total_limit = _resolve_total_limit(cfg)
-    raw_summary = {
-        "dataDir": str(data_dir),
-        "filesScanned": len(files),
-        "records": records,
-        "totalTokens": total_tokens,
-    }
-    extracted: dict[str, Any] = {
+def _adapt_codex(parsed: Any, _stdout: str) -> dict[str, Any]:
+    """`@ccusage/codex daily --json` (latest day)."""
+    daily = parsed.get("daily") if isinstance(parsed, dict) else None
+    if not isinstance(daily, list):
+        raise QuotaScriptError("ccusage codex output has no `daily` list.")
+    last = next((d for d in reversed(daily) if isinstance(d, dict)), None)
+    if last is None:
+        return {"isValid": True, "planName": "Codex", "used": 0, "unit": "tokens", "extra": "今日暂无用量"}
+    cost = _to_float(last.get("costUSD"))
+    extra = [str(last.get("date") or "").strip()]
+    if cost is not None:
+        extra.append(f"${cost:.2f}")
+    return {
         "isValid": True,
-        "planName": "Gemini CLI Local",
-        "used": float(total_tokens),
-        "total": total_limit,
-        "remaining": max(0.0, total_limit - total_tokens) if total_limit is not None else None,
+        "planName": "Codex",
+        "used": _to_float(last.get("totalTokens")) or 0,
         "unit": "tokens",
-        "extra": f"累计: {total_tokens:,} tok ({records} 条记录)",
+        "extra": " · ".join(x for x in extra if x),
     }
-    return extracted, raw_summary
 
 
-BUILTIN_LOCAL_PARSERS: dict[str, dict[str, Any]] = {
-    "claude_code": {
-        "id": "claude_code",
+CLI_PRESETS: dict[str, dict[str, Any]] = {
+    "claude": {
+        "id": "claude",
         "name": "Claude Code",
-        "defaultDataDir": str(Path.home() / ".claude" / "projects"),
-        "parser": _parse_claude_code,
+        "command": ["npx", "-y", "ccusage@latest", "blocks", "--active", "--json"],
+        "adapter": _adapt_claude,
     },
     "codex": {
         "id": "codex",
         "name": "Codex",
-        "defaultDataDir": str(Path.home() / ".codex" / "sessions"),
-        "parser": _parse_codex,
+        "command": ["npx", "-y", "@ccusage/codex@latest", "daily", "--json"],
+        "adapter": _adapt_codex,
     },
-    "gemini_cli": {
-        "id": "gemini_cli",
-        "name": "Gemini CLI",
-        "defaultDataDir": str(Path.home() / ".gemini" / "tmp"),
-        "parser": _parse_gemini_cli,
+    "antigravity": {
+        "id": "antigravity",
+        "name": "Antigravity",
+        "command": ["agy", "usage", "--json"],
+        "adapter": _adapt_antigravity,
     },
 }
 
 
-def list_local_parsers() -> list[dict[str, Any]]:
-    """Return UI-safe metadata for built-in local Agent log parsers."""
+def list_cli_presets() -> list[dict[str, Any]]:
+    """Return UI-safe metadata for built-in CLI quota presets."""
     return [
-        {
-            "id": p["id"],
-            "name": p["name"],
-            "defaultDataDir": p["defaultDataDir"],
-        }
-        for p in BUILTIN_LOCAL_PARSERS.values()
+        {"id": p["id"], "name": p["name"], "command": " ".join(p["command"])}
+        for p in CLI_PRESETS.values()
     ]
 
 
 # ---------------------------------------------------------------------------
-# Custom local Python script & CLI runners
+# CLI runner
 # ---------------------------------------------------------------------------
 
-def _run_local_python_script(
-    cfg: dict[str, Any],
-    timeout: float = 10.0,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    script_path = str(cfg.get("scriptPath") or "").strip()
-    inline_script = str(cfg.get("script") or "").strip()
-    if script_path:
-        path = Path(script_path).expanduser()
-        if not path.is_file():
-            raise QuotaConfigError(f"Local Python script not found: {script_path}")
-        cmd = [sys.executable, str(path)]
-    elif inline_script:
-        cmd = [sys.executable, "-c", inline_script]
-    else:
-        raise QuotaConfigError("local_script requires scriptPath or inline script.")
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            input=json.dumps(cfg, ensure_ascii=False),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=max(1.0, float(timeout)),
-            creationflags=_CREATE_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise QuotaScriptError(f"Local Python script timed out after {timeout:.1f}s") from exc
-    except OSError as exc:
-        raise QuotaScriptError(f"Failed to run local Python script: {exc}") from exc
-
-    stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
-    raw = {"exitCode": proc.returncode, "stdout": stdout, "stderr": stderr}
-    if proc.returncode != 0:
-        raise QuotaScriptError(f"Local Python script failed (exit {proc.returncode}): {stderr or stdout}")
-    if not stdout:
-        raise QuotaScriptError("Local Python script returned empty output.")
-
-    try:
-        parsed = json.loads(stdout)
-    except json.JSONDecodeError as exc:
-        raise QuotaScriptError(f"Local Python script stdout is not valid JSON: {stdout[:200]}") from exc
-    if not isinstance(parsed, dict):
-        raise QuotaScriptError("Local Python script must output a JSON object.")
-    return parsed, raw
+def _resolve_command(cfg: dict[str, Any], preset: dict[str, Any] | None) -> list[str]:
+    raw_cmd = cfg.get("command")
+    cmd: list[str] = []
+    if isinstance(raw_cmd, list):
+        cmd = [str(part) for part in raw_cmd if str(part)]
+    elif isinstance(raw_cmd, str) and raw_cmd.strip():
+        cmd = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    if not cmd and preset is not None:
+        cmd = list(preset["command"])
+    if not cmd:
+        raise QuotaConfigError("local_cli requires a non-empty command or a CLI preset.")
+    return cmd
 
 
 def _run_local_cli(
     cfg: dict[str, Any],
     js_runner: QuotaJSRunner | None = None,
-    timeout: float = 10.0,
+    timeout: float = DEFAULT_CLI_TIMEOUT,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    raw_cmd = cfg.get("command")
-    if isinstance(raw_cmd, list):
-        cmd = [str(part) for part in raw_cmd if str(part)]
-    elif isinstance(raw_cmd, str) and raw_cmd.strip():
-        cmd = shlex.split(raw_cmd, posix=(os.name != "nt"))
-    else:
-        raise QuotaConfigError("local_cli requires a non-empty command.")
-    if not cmd:
-        raise QuotaConfigError("local_cli command list is empty.")
+    preset_id = str(cfg.get("cliPreset") or "").strip().lower()
+    preset = CLI_PRESETS.get(preset_id)
+    if preset_id and preset is None:
+        raise QuotaConfigError(f"Unknown CLI preset: {preset_id!r}")
+    cmd = _resolve_command(cfg, preset)
+
+    # Resolve .cmd/.exe shims (npx, claude, codex ...) since we don't use shell=True.
+    resolved = shutil.which(cmd[0])
+    if resolved:
+        cmd[0] = resolved
 
     try:
         proc = subprocess.run(
@@ -451,6 +239,7 @@ def _run_local_cli(
             encoding="utf-8",
             errors="replace",
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             timeout=max(1.0, float(timeout)),
             creationflags=_CREATE_NO_WINDOW,
         )
@@ -479,6 +268,10 @@ def _run_local_cli(
         extracted = runner.run_extractor(extractor_script, resp_input, context={"source": "local_cli"})
         return extracted, raw
 
+    if preset is not None:
+        adapter: Callable[[Any, str], dict[str, Any]] = preset["adapter"]
+        return adapter(parsed_json, stdout), raw
+
     if not isinstance(parsed_json, dict):
         raise QuotaScriptError("Local CLI command must output a JSON object (or provide a JS extractor).")
     return parsed_json, raw
@@ -487,45 +280,21 @@ def _run_local_cli(
 def query_local_provider(
     provider_cfg: dict[str, Any],
     js_runner: QuotaJSRunner | None = None,
-    timeout: float = 10.0,
+    timeout: float = DEFAULT_CLI_TIMEOUT,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Dispatch a local quota provider query and return `(normalized_result, raw_response)`."""
+    """Run a local CLI quota query and return `(normalized_result, raw_response)`."""
     source_type = str(provider_cfg.get("sourceType") or "").strip().lower()
     provider_id = str(provider_cfg.get("id") or "local_provider")
     name = str(provider_cfg.get("name") or provider_id)
 
-    if source_type == "local_parser":
-        parser_id = str(provider_cfg.get("localParser") or "").strip().lower()
-        parser_entry = BUILTIN_LOCAL_PARSERS.get(parser_id)
-        if parser_entry is None:
-            raise QuotaConfigError(f"Unknown built-in local parser: {parser_id!r}")
-        extracted, raw = parser_entry["parser"](provider_cfg)
-        normalized = normalize_quota_result(
-            extracted,
-            provider_id=provider_id,
-            name=name or parser_entry["name"],
-            source_type=source_type,
-        )
-        return normalized, raw
+    if source_type != "local_cli":
+        raise QuotaError(f"Unsupported local quota sourceType: {source_type!r}")
 
-    if source_type == "local_script":
-        extracted, raw = _run_local_python_script(provider_cfg, timeout=timeout)
-        normalized = normalize_quota_result(
-            extracted,
-            provider_id=provider_id,
-            name=name,
-            source_type=source_type,
-        )
-        return normalized, raw
-
-    if source_type == "local_cli":
-        extracted, raw = _run_local_cli(provider_cfg, js_runner=js_runner, timeout=timeout)
-        normalized = normalize_quota_result(
-            extracted,
-            provider_id=provider_id,
-            name=name,
-            source_type=source_type,
-        )
-        return normalized, raw
-
-    raise QuotaError(f"Unsupported local quota sourceType: {source_type!r}")
+    extracted, raw = _run_local_cli(provider_cfg, js_runner=js_runner, timeout=timeout)
+    normalized = normalize_quota_result(
+        extracted,
+        provider_id=provider_id,
+        name=name,
+        source_type=source_type,
+    )
+    return normalized, raw

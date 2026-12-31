@@ -73,6 +73,36 @@ def _round_percent(val: float) -> int | float:
     return rounded_one
 
 
+def _normalize_groups(raw_groups: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_groups, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for g in raw_groups:
+        if not isinstance(g, dict):
+            continue
+        gname = str(g.get("name") or "").strip()
+        raw_limits = g.get("limits")
+        if not isinstance(raw_limits, list):
+            continue
+        limits: list[dict[str, Any]] = []
+        for lim in raw_limits:
+            if not isinstance(lim, dict):
+                continue
+            pct = _to_finite_float(lim.get("percent"))
+            if pct is None:
+                continue
+            limits.append({
+                "label": str(lim.get("label") or lim.get("window") or "").strip(),
+                "window": str(lim.get("window") or "").strip(),
+                "resetTime": str(lim.get("resetTime") or "").strip(),
+                "resetText": str(lim.get("resetText") or "").strip(),
+                "percent": _round_percent(pct),
+            })
+        if limits:
+            out.append({"name": gname, "limits": limits})
+    return out
+
+
 def normalize_quota_result(
     raw: dict[str, Any] | None,
     *,
@@ -132,6 +162,7 @@ def normalize_quota_result(
         "unit": unit,
         "percent": percent,
         "extra": extra,
+        "groups": _normalize_groups(data.get("groups")),
         "updatedAt": ts,
     }
 
@@ -156,5 +187,6 @@ def make_error_quota_result(
         "unit": "",
         "percent": None,
         "extra": "",
+        "groups": [],
         "updatedAt": now_iso_local(),
     }

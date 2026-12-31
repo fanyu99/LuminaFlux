@@ -312,16 +312,10 @@
             <div class="section-head">
               <h2>Agent 额度</h2>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button id="quotaImportCcsBtn" class="btn sm" type="button" title="读取 CC Switch 中已启用的用量查询配置">从 CC Switch 导入</button>
                 <button id="quotaRefreshAllBtn" class="btn sm" type="button">全部刷新</button>
                 <button id="quotaAddBtn" class="btn sm primary" type="button">新增额度源</button>
               </div>
-            </div>
-
-            <div id="quotaBusyBar" class="glass-busy-bar" aria-hidden="true">
-              <div class="glass-busy-track">
-                <div class="glass-busy-fill"></div>
-              </div>
-              <span id="quotaBusyLabel" class="glass-busy-label">正在同步额度…</span>
             </div>
 
             <div class="glass-card">
@@ -349,8 +343,6 @@
                     <select id="qSourceType">
                       <option value="remote_template">远端内置模板</option>
                       <option value="remote_script">远端自定义 JS 脚本 (CC Switch)</option>
-                      <option value="local_parser">本地工具日志解析器</option>
-                      <option value="local_script">本地 Python 脚本</option>
                       <option value="local_cli">本地 CLI 命令</option>
                     </select>
                   </div>
@@ -415,38 +407,23 @@
                 </label>
               </div>
 
-              <div id="qGroupLocalParser" class="quota-field" hidden>
-                <div class="grid-2">
-                  <label class="quota-field">
-                    <span class="form-label"><strong>本地工具解析器</strong></span>
-                    <div class="liquid-combo">
-                      <select id="qLocalParser">
-                        <option value="claude_code">Claude Code</option>
-                        <option value="codex">Codex</option>
-                        <option value="gemini_cli">Gemini CLI</option>
-                      </select>
-                    </div>
-                  </label>
-                  <label class="quota-field">
-                    <span class="form-label"><strong>总额度上限（可选）</strong></span>
-                    <input id="qTotalLimit" class="quota-input tabular" type="number" min="0" step="1" placeholder="例如 1000000" />
-                  </label>
-                </div>
+              <div id="qGroupCommand" class="quota-field" hidden>
                 <label class="quota-field">
-                  <span class="form-label"><strong>日志目录覆盖（留空使用默认目录）</strong></span>
-                  <input id="qDataDir" class="quota-input mono" type="text" placeholder="例如 C:\Users\you\.claude\projects" />
+                  <span class="form-label"><strong>CLI 预设</strong></span>
+                  <div class="liquid-combo">
+                    <select id="qCliPreset">
+                      <option value="claude">Claude Code</option>
+                      <option value="codex">Codex</option>
+                      <option value="antigravity">Antigravity</option>
+                      <option value="">自定义命令</option>
+                    </select>
+                  </div>
+                </label>
+                <label class="quota-field">
+                  <span class="form-label"><strong>CLI 命令（选择预设时自动填入，可修改）</strong></span>
+                  <input id="qCommand" class="quota-input mono" type="text" placeholder="例如 agy usage --json" />
                 </label>
               </div>
-
-              <label id="qGroupScriptPath" class="quota-field" hidden>
-                <span class="form-label"><strong>Python 脚本路径（可选，留空执行下方内联脚本）</strong></span>
-                <input id="qScriptPath" class="quota-input mono" type="text" placeholder="C:\path\to\quota_script.py" />
-              </label>
-
-              <label id="qGroupCommand" class="quota-field" hidden>
-                <span class="form-label"><strong>CLI 命令</strong></span>
-                <input id="qCommand" class="quota-input mono" type="text" placeholder="例如 python my_cli.py --json" />
-              </label>
 
               <label id="qGroupScript" class="quota-field" hidden>
                 <span id="qScriptLabel" class="form-label"><strong>JS 查询脚本（兼容 CC Switch `{ request, extractor }` 格式）</strong></span>

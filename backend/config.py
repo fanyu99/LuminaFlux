@@ -60,8 +60,6 @@ _QUOTA_SECRET_KEYS = frozenset({
 _QUOTA_SOURCE_TYPES = frozenset({
     "remote_template",
     "remote_script",
-    "local_parser",
-    "local_script",
     "local_cli",
 })
 
@@ -111,10 +109,8 @@ def _normalize_quota_provider(item: Any) -> dict[str, Any] | None:
         "intervalMinutes": _clamp_int(item.get("intervalMinutes"), 0, 1440, 0),
         "lowThresholdPercent": round(_clamp_float(item.get("lowThresholdPercent"), 0.0, 100.0, 10.0), 1),
         "script": str(item.get("script") or ""),
-        "localParser": str(item.get("localParser") or "").strip(),
-        "dataDir": str(item.get("dataDir") or "").strip(),
+        "cliPreset": str(item.get("cliPreset") or "").strip().lower(),
         "command": norm_command,
-        "scriptPath": str(item.get("scriptPath") or "").strip(),
         "extraConfig": norm_extra,
     }
 

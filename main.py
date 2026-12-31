@@ -30,6 +30,8 @@ from backend.config import (
 )
 from backend.credential_store import WindowsCredentialStore
 from backend.lyrics_service import LyricsService, make_track_key
+from backend.quota_ccswitch import read_ccswitch_quotas
+from backend.quota_models import QuotaError
 from backend.quota_service import QuotaService
 from backend.smtc_service import SMTCService
 from backend.theme import get_windows_system_theme
@@ -729,7 +731,7 @@ class FluidCloudApp:
             "media": self.smtc.get_snapshot(include_cover=True),
             "quotas": self.quota_service.get_latest_quotas(),
             "quotaPresets": self.quota_service.list_presets(),
-            "localParsers": self.quota_service.list_local_parsers(),
+            "cliPresets": self.quota_service.list_cli_presets(),
         }
 
     def reset_all_config(self) -> dict[str, Any]:
@@ -847,8 +849,30 @@ class FluidCloudApp:
     def list_quota_presets(self) -> dict[str, list[dict[str, Any]]]:
         return {
             "remotePresets": self.quota_service.list_presets(),
-            "localParsers": self.quota_service.list_local_parsers(),
+            "cliPresets": self.quota_service.list_cli_presets(),
         }
+
+    def import_ccswitch_quotas(self, db_path: str | None = None) -> dict[str, Any]:
+        """Import usage-query configs from CC Switch; secrets go to the credential store."""
+        try:
+            found = read_ccswitch_quotas(db_path or None)
+        except QuotaError as exc:
+            return {"ok": False, "error": str(exc), "imported": 0}
+        except Exception as exc:
+            return {"ok": False, "error": f"导入失败：{exc}", "imported": 0}
+        try:
+            for item in found:
+                cfg = item["config"]
+                self.credential_store.set_credentials(cfg["credentialKey"], item["credentials"])
+            imported_ids = {item["config"]["id"] for item in found}
+            kept = [
+                p for p in self.config.get("quotas", [])
+                if str(p.get("id")) not in imported_ids
+            ]
+            self.update_config({"quotas": kept + [item["config"] for item in found]})
+            return {"ok": True, "imported": len(found), "names": [i["config"]["name"] for i in found]}
+        except Exception as exc:
+            return {"ok": False, "error": f"导入失败：{exc}", "imported": 0}
 
     def set_quota_credential(self, credential_key: str, secrets: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -1021,6 +1045,7 @@ class _BridgeProxy:
     def set_quota_credential(self, credential_key, secrets): return self._app.set_quota_credential(credential_key, secrets)
     def delete_quota_credential(self, credential_key): return self._app.delete_quota_credential(credential_key)
     def has_quota_credential(self, credential_key): return self._app.has_quota_credential(credential_key)
+    def import_ccswitch_quotas(self, db_path=None): return self._app.import_ccswitch_quotas(db_path)
     def hide_window(self): return self._app.hide_window()
     def quit_app(self): return self._app.quit_app()
 
@@ -1039,6 +1064,7 @@ class _SettingsBridgeProxy:
     def set_quota_credential(self, credential_key, secrets): return self._app.set_quota_credential(credential_key, secrets)
     def delete_quota_credential(self, credential_key): return self._app.delete_quota_credential(credential_key)
     def has_quota_credential(self, credential_key): return self._app.has_quota_credential(credential_key)
+    def import_ccswitch_quotas(self, db_path=None): return self._app.import_ccswitch_quotas(db_path)
     def choose_bg_image(self): return self._app.choose_bg_image(from_settings=True)
     def clear_bg_image(self): return self._app.clear_bg_image()
     def set_autostart(self, enabled): return self._app.set_autostart(enabled)

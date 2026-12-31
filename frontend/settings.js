@@ -169,8 +169,10 @@ const state = {
   },
   quotaResults: [],
   quotaPresets: [],
-  localParsers: [],
+  cliPresets: [],
   editingQuotaId: null,
+  quotaNameTouched: false,
+  quotaFallbackName: "",
   customBgDataUrl: "",
   customBgObjectUrl: "",
   autoStart: false,
@@ -1035,8 +1037,6 @@ $("clearBgBtn").addEventListener("click", async () => {
 const QUOTA_SOURCE_LABELS = {
   remote_template: "内置模板",
   remote_script: "JS 脚本",
-  local_parser: "本地日志",
-  local_script: "Python 脚本",
   local_cli: "CLI 命令",
 };
 
@@ -1052,21 +1052,11 @@ function getQuotaResultMap() {
   return map;
 }
 
-function setQuotaBusy(active, label = "正在同步额度…") {
-  const bar = $("quotaBusyBar");
-  const textEl = $("quotaBusyLabel");
-  if (!bar) return;
-  bar.classList.toggle("is-active", Boolean(active));
-  bar.setAttribute("aria-hidden", active ? "false" : "true");
-  if (textEl && label) textEl.textContent = label;
-}
-
 async function runButtonAction(btn, busyLabel, fn) {
   if (btn) {
     btn.classList.remove("is-action-ok", "is-action-err");
     btn.classList.add("is-busy");
   }
-  setQuotaBusy(true, busyLabel);
   let ok = true;
   try {
     const res = await fn();
@@ -1082,7 +1072,6 @@ async function runButtonAction(btn, busyLabel, fn) {
       btn.classList.add(cls);
       setTimeout(() => btn.classList.remove(cls), 700);
     }
-    setQuotaBusy(false, "");
   }
 }
 
@@ -1187,21 +1176,101 @@ function renderQuotaProviderList() {
   }
 }
 
+const FALLBACK_CLI_PRESETS = {
+  claude: "npx -y ccusage@latest blocks --active --json",
+  codex: "npx -y @ccusage/codex@latest daily --json",
+  antigravity: "agy usage --json",
+};
+
+const FALLBACK_TEMPLATE_NAMES = {
+  deepseek: "DeepSeek",
+  new_api: "New API",
+  sub2api: "Sub2API",
+  openrouter: "OpenRouter",
+  siliconflow: "硅基流动",
+};
+
+const FALLBACK_CLI_NAMES = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
+
+const FALLBACK_QUOTA_PREFIXES = [
+  "星云额度",
+  "流光节点",
+  "灵动配额",
+  "极光服务",
+  "云端算力",
+  "幻影额度",
+];
+
+function generateFallbackQuotaName() {
+  const prefix = FALLBACK_QUOTA_PREFIXES[Math.floor(Math.random() * FALLBACK_QUOTA_PREFIXES.length)];
+  const num = 100 + Math.floor(Math.random() * 900);
+  return `${prefix} #${num}`;
+}
+
+function getDefaultProviderName(sourceType, templateId, cliPresetId) {
+  if (sourceType === "remote_template") {
+    const preset = (state.quotaPresets || []).find((p) => p.id === templateId);
+    return (preset && preset.name) || FALLBACK_TEMPLATE_NAMES[templateId] || "";
+  }
+  if (sourceType === "local_cli") {
+    const preset = (state.cliPresets || []).find((p) => p.id === cliPresetId);
+    return (preset && preset.name) || FALLBACK_CLI_NAMES[cliPresetId] || "";
+  }
+  return "";
+}
+
+function resolveQuotaDefaultName(sourceType, templateId, cliPresetId) {
+  const named = getDefaultProviderName(sourceType, templateId, cliPresetId);
+  if (named) return named;
+  if (!state.quotaFallbackName) {
+    state.quotaFallbackName = generateFallbackQuotaName();
+  }
+  return state.quotaFallbackName;
+}
+
+function syncAutoQuotaName() {
+  if (state.quotaNameTouched) return;
+  const st = $("qSourceType").value;
+  const tpl = $("qTemplate").value;
+  const cli = $("qCliPreset").value;
+  $("qName").value = resolveQuotaDefaultName(st, tpl, cli);
+}
+
+function cliPresetCommand(id) {
+  const p = (state.cliPresets || []).find((x) => x.id === id);
+  return (p && p.command) || FALLBACK_CLI_PRESETS[id] || "";
+}
+
+async function handleImportCcSwitch() {
+  const a = api();
+  const btn = $("quotaImportCcsBtn");
+  if (!a || !a.import_ccswitch_quotas) return announce("请在桌面客户端中导入");
+  try {
+    await runButtonAction(btn, "", async () => {
+      const res = await a.import_ccswitch_quotas();
+      if (!res || !res.ok) {
+        announce((res && res.error) || "从 CC Switch 导入失败");
+        return false;
+      }
+      announce(res.imported > 0 ? `已从 CC Switch 导入 ${res.imported} 个额度源` : "CC Switch 中没有可导入的用量查询配置");
+      return true;
+    });
+  } catch {
+    announce("从 CC Switch 导入失败");
+  }
+}
+
 function syncQuotaEditorFields() {
   const st = $("qSourceType").value;
   $("qGroupTemplate").hidden = st !== "remote_template";
   $("qGroupBaseUrl").hidden = st !== "remote_template" && st !== "remote_script";
   $("qGroupCreds").hidden = st !== "remote_template" && st !== "remote_script";
-  $("qGroupLocalParser").hidden = st !== "local_parser";
-  $("qGroupScriptPath").hidden = st !== "local_script";
   $("qGroupCommand").hidden = st !== "local_cli";
-  $("qGroupScript").hidden = st !== "remote_script" && st !== "local_script" && st !== "local_cli";
-  const label = $("qScriptLabel");
-  if (label) {
-    if (st === "local_script") label.innerHTML = "<strong>内联 Python 脚本（输出 JSON 对象）</strong>";
-    else if (st === "local_cli") label.innerHTML = "<strong>可选 JS extractor 脚本（留空直接解析 JSON stdout）</strong>";
-    else label.innerHTML = "<strong>JS 查询脚本（兼容 CC Switch `{ request, extractor }` 格式）</strong>";
-  }
+  $("qGroupScript").hidden = st !== "remote_script";
 }
 
 async function openQuotaEditor(provider) {
@@ -1209,24 +1278,28 @@ async function openQuotaEditor(provider) {
   if (!card) return;
   const editing = provider && provider.id ? provider : null;
   state.editingQuotaId = editing ? String(editing.id) : null;
+  state.quotaFallbackName = generateFallbackQuotaName();
   $("quotaEditorTitle").textContent = editing ? `编辑额度源 · ${editing.name || editing.id}` : "新增额度源";
-  $("qName").value = editing ? (editing.name || "") : "";
   $("qSourceType").value = editing ? (editing.sourceType || "remote_template") : "remote_template";
   $("qEnabled").checked = editing ? editing.enabled !== false : true;
   $("qInterval").value = editing ? String(editing.intervalMinutes ?? 10) : "10";
   $("qLowThreshold").value = editing ? String(editing.lowThresholdPercent ?? 10) : "10";
   $("qTemplate").value = editing ? (editing.template || "deepseek") : "deepseek";
   $("qBaseUrl").value = editing ? (editing.baseUrl || "") : "https://api.deepseek.com";
-  $("qLocalParser").value = editing ? (editing.localParser || "claude_code") : "claude_code";
-  $("qDataDir").value = editing ? (editing.dataDir || "") : "";
-  $("qTotalLimit").value = editing && editing.extraConfig && editing.extraConfig.totalLimit != null
-    ? String(editing.extraConfig.totalLimit)
-    : "";
-  $("qScriptPath").value = editing ? (editing.scriptPath || "") : "";
+  $("qCliPreset").value = editing ? (editing.cliPreset || "") : "claude";
   $("qCommand").value = editing
     ? (Array.isArray(editing.command) ? editing.command.join(" ") : (editing.command || ""))
-    : "";
+    : (editing ? "" : cliPresetCommand("claude"));
   $("qScript").value = editing ? (editing.script || "") : "";
+  if (editing) {
+    const existingName = (editing.name || "").trim();
+    $("qName").value = existingName;
+    state.quotaNameTouched = Boolean(existingName);
+  } else {
+    state.quotaNameTouched = false;
+    $("qName").value = resolveQuotaDefaultName("remote_template", "deepseek", "claude");
+  }
+  $("qName").placeholder = state.quotaFallbackName;
   $("qApiKey").value = "";
   $("qAccessToken").value = "";
   $("qUserId").value = "";
@@ -1257,13 +1330,9 @@ function collectQuotaDraft(includeInlineSecrets) {
   const sourceType = $("qSourceType").value;
   const credentialKey = `luminaflux.quota.${id}`;
   const extraConfig = {};
-  if (sourceType === "local_parser") {
-    const lim = parseFloat($("qTotalLimit").value);
-    if (isFinite(lim) && lim > 0) extraConfig.totalLimit = lim;
-  }
   const draft = {
     id,
-    name: ($("qName").value || "").trim() || id,
+    name: ($("qName").value || "").trim() || resolveQuotaDefaultName(sourceType, $("qTemplate").value, $("qCliPreset").value),
     enabled: Boolean($("qEnabled").checked),
     sourceType,
     template: sourceType === "remote_template" ? $("qTemplate").value : "",
@@ -1271,13 +1340,9 @@ function collectQuotaDraft(includeInlineSecrets) {
     credentialKey: (sourceType === "remote_template" || sourceType === "remote_script") ? credentialKey : "",
     intervalMinutes: clamp(parseInt($("qInterval").value, 10) || 0, 0, 1440),
     lowThresholdPercent: clamp(parseFloat($("qLowThreshold").value) || 0, 0, 100),
-    localParser: sourceType === "local_parser" ? $("qLocalParser").value : "",
-    dataDir: sourceType === "local_parser" ? ($("qDataDir").value || "").trim() : "",
-    scriptPath: sourceType === "local_script" ? ($("qScriptPath").value || "").trim() : "",
+    cliPreset: sourceType === "local_cli" ? $("qCliPreset").value : "",
     command: sourceType === "local_cli" ? ($("qCommand").value || "").trim() : "",
-    script: (sourceType === "remote_script" || sourceType === "local_script" || sourceType === "local_cli")
-      ? ($("qScript").value || "")
-      : "",
+    script: sourceType === "remote_script" ? ($("qScript").value || "") : "",
     extraConfig,
   };
   const secrets = {};
@@ -1423,15 +1488,34 @@ async function handleRefreshAllQuotas() {
   }
 }
 
+if ($("qName")) {
+  $("qName").addEventListener("input", () => {
+    state.quotaNameTouched = $("qName").value.trim().length > 0;
+  });
+}
+if ($("quotaImportCcsBtn")) $("quotaImportCcsBtn").addEventListener("click", handleImportCcSwitch);
+if ($("qCliPreset")) {
+  $("qCliPreset").addEventListener("change", () => {
+    const id = $("qCliPreset").value;
+    if (id) $("qCommand").value = cliPresetCommand(id);
+    syncAutoQuotaName();
+  });
+}
 if ($("quotaAddBtn")) $("quotaAddBtn").addEventListener("click", () => openQuotaEditor(null));
 if ($("quotaRefreshAllBtn")) $("quotaRefreshAllBtn").addEventListener("click", handleRefreshAllQuotas);
-if ($("qSourceType")) $("qSourceType").addEventListener("change", syncQuotaEditorFields);
+if ($("qSourceType")) {
+  $("qSourceType").addEventListener("change", () => {
+    syncQuotaEditorFields();
+    syncAutoQuotaName();
+  });
+}
 if ($("qTemplate")) {
   $("qTemplate").addEventListener("change", () => {
     const preset = (state.quotaPresets || []).find((p) => p.id === $("qTemplate").value);
     if (preset && preset.defaultBaseUrl && !$("qBaseUrl").value.trim()) {
       $("qBaseUrl").value = preset.defaultBaseUrl;
     }
+    syncAutoQuotaName();
   });
 }
 if ($("qTestBtn")) $("qTestBtn").addEventListener("click", handleTestQuota);
@@ -1545,11 +1629,6 @@ window.__onQuotasUpdate = (list) => {
   renderQuotaProviderList();
 };
 
-window.__onQuotaBusy = (ev) => {
-  const busy = Boolean(ev && ev.busy);
-  setQuotaBusy(busy, busy ? "正在查询最新额度…" : "");
-};
-
 /* ---------- Hydrate & Bootstrap ---------- */
 function hydrateAll() {
   const c = state.config;
@@ -1587,7 +1666,7 @@ async function bootstrap() {
       if (p.media) state.media = p.media;
       if (Array.isArray(p.quotas)) state.quotaResults = p.quotas;
       if (Array.isArray(p.quotaPresets)) state.quotaPresets = p.quotaPresets;
-      if (Array.isArray(p.localParsers)) state.localParsers = p.localParsers;
+      if (Array.isArray(p.cliPresets)) state.cliPresets = p.cliPresets;
     } catch {}
   }
   hydrateAll();

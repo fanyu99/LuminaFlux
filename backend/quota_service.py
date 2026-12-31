@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from backend.credential_store import CredentialStore, WindowsCredentialStore
 from backend.quota_js_runner import QuotaJSRunner
-from backend.quota_local import list_local_parsers, query_local_provider
+from backend.quota_local import DEFAULT_CLI_TIMEOUT, list_cli_presets, query_local_provider
 from backend.quota_models import (
     QuotaConfigError,
     QuotaError,
@@ -21,11 +21,11 @@ from backend.quota_presets import (
     query_builtin_preset,
 )
 
+DEFAULT_HTTP_TIMEOUT = 10.0
+
 SUPPORTED_SOURCE_TYPES = (
     "remote_template",
     "remote_script",
-    "local_parser",
-    "local_script",
     "local_cli",
 )
 
@@ -33,7 +33,7 @@ INLINE_CREDENTIAL_FIELDS = ("apiKey", "accessToken", "userId", "cookie")
 
 
 class QuotaService:
-    """Coordinates remote presets, CC Switch JS scripts, local parsers, and scheduled polling."""
+    """Coordinates remote presets, CC Switch JS scripts, local CLI commands, and scheduled polling."""
 
     def __init__(
         self,
@@ -110,10 +110,8 @@ class QuotaService:
             str(p.get("baseUrl") or ""),
             str(p.get("credentialKey") or ""),
             str(p.get("script") or ""),
-            str(p.get("localParser") or ""),
-            str(p.get("dataDir") or ""),
+            str(p.get("cliPreset") or ""),
             cmd_key,
-            str(p.get("scriptPath") or ""),
             extra_key,
         )
 
@@ -222,19 +220,24 @@ class QuotaService:
         self,
         provider_cfg: dict[str, Any],
         credentials: dict[str, str] | None = None,
-        timeout: float = 10.0,
+        timeout: float | None = None,
     ) -> tuple[dict[str, Any], Any]:
         source_type = str(provider_cfg.get("sourceType") or "").strip().lower()
         provider_id = str(provider_cfg.get("id") or "provider_unknown")
         name = str(provider_cfg.get("name") or provider_id)
         creds = self._resolve_credentials(provider_cfg, override_credentials=credentials)
+        effective_timeout = (
+            float(timeout)
+            if timeout is not None
+            else (DEFAULT_CLI_TIMEOUT if source_type == "local_cli" else DEFAULT_HTTP_TIMEOUT)
+        )
 
         if source_type == "remote_template":
             return query_builtin_preset(
                 provider_cfg,
                 credentials=creds,
                 http_executor=self._http_executor,
-                timeout=timeout,
+                timeout=effective_timeout,
             )
 
         if source_type == "remote_script":
@@ -256,13 +259,13 @@ class QuotaService:
                     if v is not None:
                         variables.setdefault(str(k), str(v))
 
-            req_spec = self._js_runner.build_request(script, variables, timeout=min(5.0, timeout))
+            req_spec = self._js_runner.build_request(script, variables, timeout=min(5.0, effective_timeout))
             http_resp = self._http_executor(
                 req_spec["url"],
                 method=req_spec.get("method", "GET"),
                 headers=req_spec.get("headers"),
                 body=req_spec.get("body"),
-                timeout=timeout,
+                timeout=effective_timeout,
             )
             response_input = http_resp.get("bodyJson")
             if response_input is None:
@@ -276,7 +279,7 @@ class QuotaService:
                     "headers": http_resp.get("headers", {}),
                     "baseUrl": variables["baseUrl"],
                 },
-                timeout=min(5.0, timeout),
+                timeout=min(5.0, effective_timeout),
             )
             normalized = normalize_quota_result(
                 extracted,
@@ -286,11 +289,11 @@ class QuotaService:
             )
             return normalized, http_resp
 
-        if source_type in ("local_parser", "local_script", "local_cli"):
+        if source_type == "local_cli":
             return query_local_provider(
                 provider_cfg,
                 js_runner=self._js_runner,
-                timeout=timeout,
+                timeout=effective_timeout,
             )
 
         raise QuotaConfigError(
@@ -301,7 +304,7 @@ class QuotaService:
         self,
         provider_cfg: dict[str, Any],
         credentials: dict[str, str] | None = None,
-        timeout: float = 10.0,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Query a single provider and always return a standardized quota dict."""
         provider_id = str(provider_cfg.get("id") or "provider_unknown")
@@ -317,7 +320,7 @@ class QuotaService:
         self,
         provider_cfg: dict[str, Any],
         credentials: dict[str, str] | None = None,
-        timeout: float = 10.0,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Run a provider query for the settings 'Test Script' action with full diagnostics."""
         start = time.monotonic()
@@ -520,5 +523,5 @@ class QuotaService:
         return list_builtin_presets()
 
     @staticmethod
-    def list_local_parsers() -> list[dict[str, Any]]:
-        return list_local_parsers()
+    def list_cli_presets() -> list[dict[str, Any]]:
+        return list_cli_presets()

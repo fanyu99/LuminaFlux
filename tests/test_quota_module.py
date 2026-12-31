@@ -25,6 +25,8 @@ from backend.quota_models import (
     make_error_quota_result,
     normalize_quota_result,
 )
+from backend.quota_ccswitch import read_ccswitch_quotas
+from backend.quota_local import CLI_PRESETS
 from backend.quota_presets import list_builtin_presets
 from backend.quota_service import QuotaService
 
@@ -505,118 +507,48 @@ class LocalQueryEngineE2ETests(unittest.TestCase):
         self.root = Path(self.tmpdir.name)
         self.service = QuotaService(credential_store=InMemoryCredentialStore())
 
-    def test_claude_code_local_parser(self) -> None:
-        proj_dir = self.root / "claude_proj"
-        proj_dir.mkdir()
-        now = datetime.now(tz=timezone.utc)
-        records = [
-            {
-                "timestamp": (now - timedelta(hours=1)).isoformat(),
-                "message": {"usage": {"input_tokens": 1000, "output_tokens": 500, "cache_read_input_tokens": 200}},
-            },
-            {
-                "timestamp": (now - timedelta(days=2)).isoformat(),
-                "message": {"usage": {"input_tokens": 3000, "output_tokens": 1000}},
-            },
-            {
-                "timestamp": (now - timedelta(days=10)).isoformat(),
-                "message": {"usage": {"input_tokens": 500, "output_tokens": 0}},
-            },
-        ]
-        (proj_dir / "session.jsonl").write_text(
-            "\n".join(json.dumps(r) for r in records) + "\n",
-            encoding="utf-8",
-        )
-        res = self.service.query_provider({
-            "id": "local_claude",
-            "name": "Claude Code",
-            "sourceType": "local_parser",
-            "localParser": "claude_code",
-            "dataDir": str(proj_dir),
-            "extraConfig": {"totalLimit": 10000},
-        })
-        self.assertTrue(res["isValid"], res["invalidMessage"])
-        self.assertEqual(res["used"], 6200.0)
-        self.assertEqual(res["remaining"], 3800.0)
-        self.assertEqual(res["total"], 10000.0)
-        self.assertEqual(res["percent"], 38)
-        self.assertIn("5h: 1,700 tok", res["extra"])
-        self.assertIn("7d: 5,700 tok", res["extra"])
-
-    def test_codex_local_parser(self) -> None:
-        codex_dir = self.root / "codex_sessions"
-        codex_dir.mkdir()
-        now = datetime.now(tz=timezone.utc).isoformat()
-        lines = [
-            {
-                "timestamp": now,
-                "payload": {
-                    "type": "token_count",
-                    "info": {"last_token_usage": {"input_tokens": 400, "output_tokens": 100}},
-                    "rate_limits": {
-                        "primary": {"used_percent": 20},
-                        "secondary": {"used_percent": 45},
-                    },
-                },
-            }
-        ]
-        (codex_dir / "rollout.jsonl").write_text(
-            "\n".join(json.dumps(r) for r in lines) + "\n",
-            encoding="utf-8",
-        )
-        res = self.service.query_provider({
-            "id": "local_codex",
-            "name": "Codex",
-            "sourceType": "local_parser",
-            "localParser": "codex",
-            "dataDir": str(codex_dir),
-        })
-        self.assertTrue(res["isValid"], res["invalidMessage"])
-        self.assertEqual(res["used"], 500.0)
-        self.assertEqual(res["percent"], 80)
-        self.assertIn("5h: 80%", res["extra"])
-        self.assertIn("7d: 55%", res["extra"])
-
-    def test_gemini_cli_local_parser(self) -> None:
-        gem_dir = self.root / "gemini_tmp"
-        gem_dir.mkdir()
+    def test_antigravity_preset_adapter(self) -> None:
         payload = {
-            "messages": [
-                {"usageMetadata": {"promptTokenCount": 800, "candidatesTokenCount": 200}},
-                {"usageMetadata": {"totalTokenCount": 500}},
-            ]
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"window": "weekly", "remaining_fraction": 0.5},
+                    {"window": "5h", "remaining_fraction": 0.8},
+                ]},
+                {"name": "Claude and GPT models", "buckets": [
+                    {"window": "5h", "remaining_fraction": 0.25},
+                ]},
+            ]}},
         }
-        (gem_dir / "chat.json").write_text(json.dumps(payload), encoding="utf-8")
-        res = self.service.query_provider({
-            "id": "local_gemini",
-            "name": "Gemini CLI",
-            "sourceType": "local_parser",
-            "localParser": "gemini_cli",
-            "dataDir": str(gem_dir),
-        })
+        script = "import json; print(json.dumps(%r))" % (payload,)
+        with patch.dict(CLI_PRESETS["antigravity"], {"command": [sys.executable, "-c", script]}):
+            res = self.service.query_provider({
+                "id": "agy", "name": "Antigravity", "sourceType": "local_cli", "cliPreset": "antigravity",
+            })
         self.assertTrue(res["isValid"], res["invalidMessage"])
-        self.assertEqual(res["used"], 1500.0)
-        self.assertIn("1,500 tok", res["extra"])
+        self.assertEqual(res["percent"], 80)
+        self.assertEqual(len(res["groups"]), 2)
+        self.assertEqual(res["groups"][0]["name"], "Gemini Models")
+        self.assertEqual(res["groups"][0]["limits"][1]["label"], "5h limit")
+        self.assertIn("Gemini Models weekly: 50%", res["extra"])
 
-    def test_local_python_script_e2e(self) -> None:
-        script_file = self.root / "custom_quota.py"
-        script_file.write_text(
-            "import json, sys\n"
-            "cfg = json.loads(sys.stdin.read())\n"
-            "print(json.dumps({'isValid': True, 'planName': cfg['name'], 'remaining': 30, 'total': 40, 'unit': 'USD'}))\n",
-            encoding="utf-8",
-        )
-        res = self.service.query_provider({
-            "id": "local_py",
-            "name": "My Local Script",
-            "sourceType": "local_script",
-            "scriptPath": str(script_file),
-        })
-        self.assertTrue(res["isValid"], res["invalidMessage"])
-        self.assertEqual(res["planName"], "My Local Script")
-        self.assertEqual(res["remaining"], 30.0)
-        self.assertEqual(res["used"], 10.0)
-        self.assertEqual(res["percent"], 75)
+    def test_claude_and_codex_preset_adapters(self) -> None:
+        claude = {"blocks": [{"isActive": False, "totalTokens": 1}, {"isActive": True, "totalTokens": 1234, "costUSD": 1.5}]}
+        codex = {"daily": [{"date": "Jan 01, 2027", "totalTokens": 99, "costUSD": 0.25}]}
+        for pid, data, tokens in (("claude", claude, 1234), ("codex", codex, 99)):
+            script = "import json; print(json.dumps(%r))" % (data,)
+            with patch.dict(CLI_PRESETS[pid], {"command": [sys.executable, "-c", script]}):
+                res = self.service.query_provider({
+                    "id": pid, "name": pid, "sourceType": "local_cli", "cliPreset": pid,
+                })
+            self.assertTrue(res["isValid"], res["invalidMessage"])
+            self.assertEqual(res["used"], float(tokens))
+            self.assertEqual(res["unit"], "tokens")
+
+    def test_removed_source_types_rejected(self) -> None:
+        for st in ("local_script", "local_parser"):
+            res = self.service.query_provider({"id": "x", "name": "x", "sourceType": st})
+            self.assertFalse(res["isValid"])
 
     def test_local_cli_direct_json_and_extractor(self) -> None:
         direct = self.service.query_provider({
@@ -664,24 +596,24 @@ class QuotaServiceSchedulerTests(unittest.TestCase):
                     "id": "auto_p",
                     "name": "Auto",
                     "enabled": True,
-                    "sourceType": "local_script",
-                    "script": "import json; print(json.dumps({'remaining': 10, 'total': 20, 'unit': 'USD'}))",
+                    "sourceType": "local_cli",
+                    "command": [sys.executable, "-c", "import json; print(json.dumps({'remaining': 10, 'total': 20, 'unit': 'USD'}))"],
                     "intervalMinutes": 10,
                 },
                 {
                     "id": "manual_p",
                     "name": "Manual",
                     "enabled": True,
-                    "sourceType": "local_script",
-                    "script": "import json; print(json.dumps({'remaining': 5, 'total': 10, 'unit': 'USD'}))",
+                    "sourceType": "local_cli",
+                    "command": [sys.executable, "-c", "import json; print(json.dumps({'remaining': 5, 'total': 10, 'unit': 'USD'}))"],
                     "intervalMinutes": 0,
                 },
                 {
                     "id": "disabled_p",
                     "name": "Disabled",
                     "enabled": False,
-                    "sourceType": "local_script",
-                    "script": "import json; print(json.dumps({'remaining': 1, 'total': 10, 'unit': 'USD'}))",
+                    "sourceType": "local_cli",
+                    "command": [sys.executable, "-c", "import json; print(json.dumps({'remaining': 1, 'total': 10, 'unit': 'USD'}))"],
                     "intervalMinutes": 1,
                 },
             ],
@@ -733,8 +665,8 @@ class QuotaServiceSchedulerTests(unittest.TestCase):
             "id": "p_obs",
             "name": "Observer Test",
             "enabled": True,
-            "sourceType": "local_script",
-            "script": "import json; print(json.dumps({'remaining': 4, 'total': 10, 'unit': 'USD'}))",
+            "sourceType": "local_cli",
+            "command": [sys.executable, "-c", "import json; print(json.dumps({'remaining': 4, 'total': 10, 'unit': 'USD'}))"],
             "intervalMinutes": 0,
         }
         # Adding an enabled provider immediately triggers an event-driven auto-refresh.
@@ -770,3 +702,31 @@ class QuotaServiceSchedulerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CCSwitchImportTests(unittest.TestCase):
+    def test_reads_usage_script_providers(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cc-switch.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, meta TEXT)")
+            rows = [
+                ("a", "claude", "DS", json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic", "ANTHROPIC_API_KEY": "k1"}}),
+                 json.dumps({"usage_script": {"enabled": True, "code": "", "templateType": "balance", "autoQueryInterval": 5}})),
+                ("b", "codex", "Custom", json.dumps({"auth": {"OPENAI_API_KEY": "k2"}, "config": 'base_url = "https://x.test/v1"'}),
+                 json.dumps({"usage_script": {"enabled": True, "code": "({request:{url:'{{baseUrl}}/u'},extractor:function(r){return {}}})"}})),
+                ("c", "claude", "Off", json.dumps({"env": {}}), json.dumps({"usage_script": {"enabled": False}})),
+                ("d", "claude", "None", json.dumps({"env": {}}), "{}"),
+            ]
+            conn.executemany("INSERT INTO providers VALUES (?,?,?,?,?)", rows)
+            conn.commit()
+            conn.close()
+            found = read_ccswitch_quotas(db)
+        self.assertEqual(len(found), 2)
+        ds, custom = found[0]["config"], found[1]["config"]
+        self.assertEqual((ds["sourceType"], ds["template"], ds["baseUrl"]), ("remote_template", "deepseek", "https://api.deepseek.com"))
+        self.assertEqual(ds["intervalMinutes"], 5)
+        self.assertEqual(found[0]["credentials"], {"apiKey": "k1"})
+        self.assertEqual((custom["sourceType"], custom["baseUrl"]), ("remote_script", "https://x.test/v1"))
+        self.assertNotIn("apiKey", ds)

@@ -1633,8 +1633,21 @@
   // =========================================================================
   // Tab Switcher & Fluorescent Liquid Glass Quota Ring UI
   // =========================================================================
-  const RING_RADIUS = 22;
+  const RING_RADIUS = 21.5;
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+  let ringUidCounter = 0;
+  let quotaHoverTimer = 0;
+  let quotaDetailHoverBound = false;
+
+  function pickPrimaryLimit(item) {
+    if (!item || !Array.isArray(item.groups) || item.groups.length === 0) return null;
+    const firstGroup = item.groups[0];
+    if (!firstGroup || !Array.isArray(firstGroup.limits) || firstGroup.limits.length === 0) return null;
+    const limit5h =
+      firstGroup.limits.find((l) => l && (String(l.window || "").toLowerCase() === "5h" || /\b5h\b/i.test(String(l.label || "")))) ||
+      firstGroup.limits[0];
+    return limit5h ? { groupName: String(firstGroup.name || ""), limit: limit5h } : null;
+  }
 
   function getQuotaLowThreshold(id) {
     const list = Array.isArray(state.config.quotas) ? state.config.quotas : [];
@@ -1701,30 +1714,79 @@
       ? Math.max(0, Math.min(100, percent))
       : 0;
     const offset = (RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
-    const c1 = isLow ? "var(--fl-a)" : "var(--fl-a)";
-    const c2 = isLow ? "var(--fl-b)" : "var(--fl-b)";
+    const uid = ++ringUidCounter;
+    const gid = `${gradId}_${uid}`;
+    const mid = `lgArcMask_${uid}`;
+    const wgid = `lgWaveGrad_${uid}`;
     return `
       <svg class="ring-svg" viewBox="0 0 56 56" aria-hidden="true">
         <defs>
-          <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="${c1}" />
-            <stop offset="100%" stop-color="${c2}" />
+          <linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="var(--fl-a)" />
+            <stop offset="55%" stop-color="var(--fl-mid)" />
+            <stop offset="100%" stop-color="var(--fl-b)" />
           </linearGradient>
+          <linearGradient id="${wgid}" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="rgba(255, 255, 255, 0.85)" />
+            <stop offset="48%" stop-color="rgba(255, 255, 255, 0.14)" />
+            <stop offset="100%" stop-color="rgba(255, 255, 255, 0)" />
+          </linearGradient>
+          <mask id="${mid}">
+            <circle class="ring-mask-arc" cx="28" cy="28" r="${RING_RADIUS}"
+                    stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                    stroke-dashoffset="${offset}" />
+          </mask>
         </defs>
         <circle class="ring-track" cx="28" cy="28" r="${RING_RADIUS}" />
+        <circle class="ring-track-rim" cx="28" cy="28" r="${(RING_RADIUS + 2.4).toFixed(1)}" />
         <circle class="ring-glow" cx="28" cy="28" r="${RING_RADIUS}"
-                stroke="url(#${gradId})"
+                stroke="url(#${gid})"
                 stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
                 stroke-dashoffset="${offset}" />
         <circle class="ring-arc" cx="28" cy="28" r="${RING_RADIUS}"
-                stroke="url(#${gradId})"
+                stroke="url(#${gid})"
                 stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
                 stroke-dashoffset="${offset}" />
+        <g mask="url(#${mid})">
+          <g class="ring-flow-layer">
+            <rect width="56" height="56" fill="none" />
+            <circle cx="28" cy="28" r="${RING_RADIUS}" fill="none" stroke="url(#${wgid})" stroke-width="5.2"
+                    stroke-dasharray="30 38 18 49" stroke-linecap="round" opacity="0.72" />
+          </g>
+          <g class="ring-flow-counter">
+            <rect width="56" height="56" fill="none" />
+            <circle cx="28" cy="28" r="${RING_RADIUS}" fill="none" stroke="var(--fl-mid)" stroke-width="4.4"
+                    stroke-dasharray="22 46 14 53" stroke-linecap="round" opacity="0.45" />
+          </g>
+        </g>
         <circle class="ring-sheen" cx="28" cy="28" r="${RING_RADIUS}"
                 stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
                 stroke-dashoffset="${offset}" />
       </svg>
     `;
+  }
+
+  function syncQuotaCardHeight() {
+    if (state.mode === "expanded" && state.activeTab === "quota" && !state.isMorphing) {
+      syncWindowSizeAnchoredCenter();
+    }
+  }
+
+  function ensureQuotaDetailHoverBindings() {
+    if (quotaDetailHoverBound || !els.quotaDetailCard) return;
+    quotaDetailHoverBound = true;
+    els.quotaDetailCard.addEventListener("pointerenter", () => {
+      clearTimeout(quotaHoverTimer);
+    });
+    els.quotaDetailCard.addEventListener("pointerleave", () => {
+      clearTimeout(quotaHoverTimer);
+      quotaHoverTimer = setTimeout(() => {
+        if (!state.selectedQuotaId) {
+          renderQuotaDetail(null);
+          syncQuotaCardHeight();
+        }
+      }, 140);
+    });
   }
 
   function renderQuotaDetail(item) {
@@ -1735,43 +1797,88 @@
       return;
     }
     const name = escapeHtml(item.name || item.id || "Agent");
-    const plan = escapeHtml(item.planName || "");
+    const plan = String(item.planName || "").trim();
     const timeStr = formatQuotaTime(item.updatedAt);
+    const threshold = getQuotaLowThreshold(item.id);
 
     let bodyHtml = "";
     if (item.isValid === false) {
       bodyHtml = `<div class="quota-detail-err">${escapeHtml(item.invalidMessage || "查询失败")}</div>`;
+    } else if (Array.isArray(item.groups) && item.groups.length > 0) {
+      bodyHtml = item.groups.map((group) => `
+        <div class="detail-group">
+          <h3 class="detail-group-title">${escapeHtml(group.name || plan || name)}</h3>
+          <div class="detail-rows">
+            ${(group.limits || []).map((lim) => {
+              const p = (typeof lim.percent === "number" && isFinite(lim.percent))
+                ? Math.max(0, Math.min(100, lim.percent))
+                : 0;
+              const rowLow = p <= threshold;
+              return `
+                <div class="detail-row${rowLow ? " is-low" : ""}">
+                  <div class="detail-meta">
+                    <span class="detail-label">${escapeHtml(lim.label || lim.window || "Limit")}</span>
+                    ${lim.resetText ? `<span class="detail-reset">${escapeHtml(lim.resetText)}</span>` : ""}
+                  </div>
+                  <span class="detail-pct">剩余 ${Math.round(p)}%</span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `).join("");
     } else {
-      const parts = [];
+      const rows = [];
       if (typeof item.remaining === "number" && isFinite(item.remaining)) {
-        parts.push(`剩余 ${escapeHtml(formatAmountCompact(item.remaining, item.unit))}`);
+        rows.push({
+          label: "剩余额度",
+          sub: "",
+          val: formatAmountCompact(item.remaining, item.unit),
+          low: isQuotaLow(item),
+        });
       }
       if (typeof item.used === "number" && isFinite(item.used)) {
-        parts.push(`已用 ${escapeHtml(formatAmountCompact(item.used, item.unit))}`);
+        rows.push({ label: "已用额度", sub: "", val: formatAmountCompact(item.used, item.unit), low: false });
       }
       if (typeof item.total === "number" && isFinite(item.total)) {
-        parts.push(`总额 ${escapeHtml(formatAmountCompact(item.total, item.unit))}`);
+        rows.push({ label: "总额度", sub: "", val: formatAmountCompact(item.total, item.unit), low: false });
       }
-      if (parts.length > 0) {
-        bodyHtml += `<div class="quota-detail-nums">${parts.join(" · ")}</div>`;
+      if (rows.length === 0 && typeof item.percent === "number" && isFinite(item.percent)) {
+        rows.push({ label: "剩余比例", sub: "", val: `剩余 ${Math.round(item.percent)}%`, low: isQuotaLow(item) });
       }
       if (item.extra) {
-        bodyHtml += `<div class="quota-detail-extra">${escapeHtml(item.extra)}</div>`;
+        rows.push({ label: "备注", sub: item.extra, val: "", low: false });
       }
+      bodyHtml = `
+        <div class="detail-group">
+          <h3 class="detail-group-title">${escapeHtml(plan || name)}</h3>
+          <div class="detail-rows">
+            ${rows.map((r) => `
+              <div class="detail-row${r.low ? " is-low" : ""}">
+                <div class="detail-meta">
+                  <span class="detail-label">${escapeHtml(r.label)}</span>
+                  ${r.sub ? `<span class="detail-reset">${escapeHtml(r.sub)}</span>` : ""}
+                </div>
+                ${r.val ? `<span class="detail-pct">${escapeHtml(r.val)}</span>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
     }
 
     els.quotaDetailCard.innerHTML = `
       <div class="quota-detail-head">
-        <span class="quota-detail-title">${name}</span>
-        ${plan ? `<span class="quota-detail-plan">${plan}</span>` : ""}
+        <span class="detail-kicker">用量 · ${name}</span>
+        ${timeStr ? `<span class="quota-detail-time">更新于 ${escapeHtml(timeStr)}</span>` : ""}
       </div>
       ${bodyHtml}
-      ${timeStr ? `<div class="quota-detail-time">更新于 ${escapeHtml(timeStr)}</div>` : ""}
     `;
     els.quotaDetailCard.classList.remove("hidden");
   }
 
   function renderQuotaViews() {
+    ensureQuotaDetailHoverBindings();
     const items = Array.isArray(state.quotas) ? state.quotas : [];
     const hasLow = items.some((it) => isQuotaLow(it));
 
@@ -1784,7 +1891,11 @@
 
     // Card quota grid
     if (els.cardQuotaGrid && els.cardQuotaEmpty) {
+      els.cardQuotaGrid.classList.toggle("count-1", items.length === 1);
+      els.cardQuotaGrid.classList.toggle("count-2", items.length === 2);
+
       if (items.length === 0) {
+        state.selectedQuotaId = null;
         els.cardQuotaGrid.innerHTML = "";
         els.cardQuotaGrid.classList.add("hidden");
         els.cardQuotaEmpty.classList.remove("hidden");
@@ -1793,20 +1904,28 @@
         els.cardQuotaEmpty.classList.add("hidden");
         els.cardQuotaGrid.classList.remove("hidden");
         els.cardQuotaGrid.innerHTML = items.map((item, idx) => {
-          const low = isQuotaLow(item);
+          const primary = pickPrimaryLimit(item);
+          const displayPct = primary ? primary.limit.percent : item.percent;
+          const pct = (typeof displayPct === "number" && isFinite(displayPct)) ? Math.round(displayPct) : null;
+          const threshold = getQuotaLowThreshold(item.id);
+          const low = item.isValid === false || (pct !== null ? pct <= threshold : isQuotaLow(item));
           const selected = state.selectedQuotaId && String(state.selectedQuotaId) === String(item.id);
-          const pct = (typeof item.percent === "number" && isFinite(item.percent)) ? Math.round(item.percent) : null;
           const coreText = item.isValid === false ? "!" : (pct !== null ? `${pct}%` : "—");
-          const valText = formatQuotaValue(item);
+          const titleText = item.name || (primary && primary.groupName) || item.id || "Agent";
+          let valText = formatQuotaValue(item);
+          if (primary) {
+            const shortReset = String(primary.limit.resetText || "").replace(/^Resets in\s*/i, "");
+            valText = `${primary.limit.label || "5h limit"}${shortReset ? ` · ${shortReset}` : ""}`;
+          }
           return `
             <div class="mini-quota-tile ${low ? "is-low" : ""} ${selected ? "is-selected" : ""}" data-quota-id="${escapeHtml(item.id || String(idx))}">
               <div class="ring-wrap sm ${low ? "is-low" : ""}">
-                <span class="ring-well" aria-hidden="true"></span>
+                <span class="ring-glass-base" aria-hidden="true"></span>
                 ${buildRingSvgHtml(pct, `card-ring-grad-${idx}`, low)}
                 <span class="ring-glint" aria-hidden="true"></span>
                 <div class="ring-core"><span>${escapeHtml(coreText)}</span></div>
               </div>
-              <div class="mini-quota-name">${escapeHtml(item.name || item.id || "Agent")}</div>
+              <div class="mini-quota-name">${escapeHtml(titleText)}</div>
               <div class="mini-quota-val">${escapeHtml(valText)}</div>
             </div>
           `;
@@ -1816,31 +1935,45 @@
           const qid = tile.dataset.quotaId;
           const item = items.find((x, i) => String(x.id || i) === String(qid));
           if (!item) return;
-          tile.addEventListener("pointerenter", () => renderQuotaDetail(item));
+          tile.addEventListener("pointerenter", () => {
+            clearTimeout(quotaHoverTimer);
+            renderQuotaDetail(item);
+            syncQuotaCardHeight();
+          });
+          tile.addEventListener("pointerleave", () => {
+            clearTimeout(quotaHoverTimer);
+            quotaHoverTimer = setTimeout(() => {
+              if (!state.selectedQuotaId && !(els.quotaDetailCard && els.quotaDetailCard.matches(":hover"))) {
+                renderQuotaDetail(null);
+                syncQuotaCardHeight();
+              }
+            }, 140);
+          });
           tile.addEventListener("click", (e) => {
             e.stopPropagation();
-            state.selectedQuotaId = item.id;
+            const isSame = state.selectedQuotaId && String(state.selectedQuotaId) === String(item.id);
+            state.selectedQuotaId = isSame ? null : item.id;
             els.cardQuotaGrid.querySelectorAll(".mini-quota-tile").forEach((el) => {
-              el.classList.toggle("is-selected", el === tile);
+              el.classList.toggle("is-selected", !isSame && el === tile);
             });
-            renderQuotaDetail(item);
-            if (state.mode === "expanded" && state.activeTab === "quota") {
-              syncWindowSizeAnchoredCenter();
-            }
+            renderQuotaDetail(isSame ? null : item);
+            syncQuotaCardHeight();
           });
         });
 
-        const activeItem = (state.selectedQuotaId && items.find((x) => String(x.id) === String(state.selectedQuotaId))) || items[0];
-        if (activeItem) {
-          state.selectedQuotaId = activeItem.id;
-          renderQuotaDetail(activeItem);
+        const pinnedItem = state.selectedQuotaId
+          ? items.find((x) => String(x.id) === String(state.selectedQuotaId))
+          : null;
+        if (pinnedItem) {
+          renderQuotaDetail(pinnedItem);
+        } else {
+          state.selectedQuotaId = null;
+          renderQuotaDetail(null);
         }
       }
     }
 
-    if (state.mode === "expanded" && state.activeTab === "quota" && !state.isMorphing) {
-      syncWindowSizeAnchoredCenter();
-    }
+    syncQuotaCardHeight();
   }
 
   function moveCardTabPill(immediate = false) {
