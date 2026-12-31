@@ -78,12 +78,14 @@ class TrayController:
         set_autostart: Callable[[bool], bool],
         initial_theme: dict[str, Any],
         is_media_app_open: Callable[[], bool] | None = None,
+        is_game_mode: Callable[[], bool] | None = None,
     ) -> None:
         self._on_command = on_command
         self._get_autostart = get_autostart
         self._set_autostart = set_autostart
         self._theme = initial_theme or {}
         self._is_media_app_open = is_media_app_open
+        self._is_game_mode = is_game_mode
         self._icon = None
         self._thread: threading.Thread | None = None
         self._using_brand_icon = False
@@ -107,6 +109,11 @@ class TrayController:
             pystray.MenuItem("胶囊态", lambda *_: self._on_command("mode_pill")),
             pystray.MenuItem("展开卡片", lambda *_: self._on_command("mode_expanded")),
             pystray.MenuItem("贴边迷你球", lambda *_: self._on_command("mode_bubble")),
+            pystray.MenuItem(
+                "游戏模式",
+                lambda *_: self._on_command("toggle_game_mode"),
+                checked=lambda *_: bool(self._is_game_mode and self._is_game_mode()),
+            ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("设置", lambda *_: self._on_command("open_settings")),
             pystray.MenuItem(_open_app_label, lambda *_: self._on_command("open_app")),

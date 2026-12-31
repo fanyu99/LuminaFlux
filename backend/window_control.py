@@ -19,6 +19,15 @@ kernel32 = ctypes.windll.kernel32
 dwmapi = ctypes.windll.dwmapi
 gdi32 = ctypes.windll.gdi32
 comctl32 = ctypes.windll.comctl32
+shell32 = ctypes.windll.shell32
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
 
 # 64-bit safe ctypes signatures for Win32/GDI/DWM handles
 gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
@@ -52,8 +61,37 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 user32.PostMessageW.restype = wintypes.BOOL
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = ctypes.c_long
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+user32.SetWindowLongW.restype = ctypes.c_long
+user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.COLORREF, wintypes.BYTE, wintypes.DWORD]
+user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
 user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
 user32.RegisterWindowMessageW.restype = wintypes.UINT
+user32.CreatePopupMenu.argtypes = []
+user32.CreatePopupMenu.restype = wintypes.HMENU
+user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+user32.AppendMenuW.restype = wintypes.BOOL
+user32.TrackPopupMenu.argtypes = [
+    wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, wintypes.HWND, ctypes.POINTER(wintypes.RECT),
+]
+user32.TrackPopupMenu.restype = ctypes.c_int
+user32.DestroyMenu.argtypes = [wintypes.HMENU]
+user32.DestroyMenu.restype = wintypes.BOOL
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+shell32.SHQueryUserNotificationState.restype = ctypes.c_long
+kernel32.SetLastError.argtypes = [wintypes.DWORD]
+kernel32.SetLastError.restype = None
+kernel32.GetLastError.argtypes = []
+kernel32.GetLastError.restype = wintypes.DWORD
 
 dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
@@ -78,6 +116,7 @@ comctl32.DefSubclassProc.restype = ctypes.c_ssize_t
 comctl32.RemoveWindowSubclass.argtypes = [wintypes.HWND, SUBCLASSPROC, ctypes.c_size_t]
 comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
 
+WM_NULL = 0x0000
 WM_ERASEBKGND = 0x0014
 WM_SYSCOLORCHANGE = 0x0015
 WM_SHOWWINDOW = 0x0018
@@ -85,6 +124,8 @@ WM_SETTINGCHANGE = 0x001A
 WM_STYLECHANGED = 0x007D
 WM_DISPLAYCHANGE = 0x007E
 WM_NCDESTROY = 0x0082
+WM_NCHITTEST = 0x0084
+HTTRANSPARENT = -1
 WM_DPICHANGED = 0x02E0
 WM_NCLBUTTONDOWN = 0x00A1
 HTCAPTION = 2
@@ -95,18 +136,34 @@ WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320
 WM_TASKBAR_CREATED = int(user32.RegisterWindowMessageW("TaskbarCreated") or 0)
 
 GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+LWA_ALPHA = 0x00000002
 
 SPI_GETWORKAREA = 0x0030
 SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+SWP_NOCOPYBITS = 0x0100
+
+TPM_LEFTALIGN = 0x0000
+TPM_RIGHTBUTTON = 0x0002
+TPM_RETURNCMD = 0x0100
+MF_STRING = 0x0000
+MF_CHECKED = 0x0008
+MF_SEPARATOR = 0x0800
+MONITOR_DEFAULTTONEAREST = 0x00000002
 
 SW_SHOW = 5
 SW_MINIMIZE = 6
 SW_RESTORE = 9
 
+DWMWA_TRANSITIONS_FORCEDISABLED = 3
 DWMWA_USE_HOSTBACKDROPBRUSH = 17
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
@@ -129,6 +186,8 @@ _last_visible: dict[int, bool] = {}
 _protected_hwnds: set[int] = set()
 _subclassed_hwnds: set[int] = set()
 _enforcing_hwnds: set[int] = set()
+_click_through_hwnds: set[int] = set()
+_had_layered_before_click_through: dict[int, bool] = {}
 _recompose_callbacks: dict[int, Callable[[int, bool], None]] = {}
 _TRANSPARENT_SUBCLASS_ID = 0x4C465801
 
@@ -366,6 +425,10 @@ def force_black_backdrop(hwnd: int) -> None:
     """
     if not hwnd:
         return
+    h = int(hwnd)
+    added_guard = h not in _enforcing_hwnds
+    if added_guard:
+        _enforcing_hwnds.add(h)
     GWL_STYLE = -16
     WS_CLIPCHILDREN = 0x02000000
     old_style = None
@@ -395,6 +458,8 @@ def force_black_backdrop(hwnd: int) -> None:
                 user32.SetWindowLongW(hwnd, GWL_STYLE, old_style)
         except Exception:
             pass
+        if added_guard:
+            _enforcing_hwnds.discard(h)
 
 def enforce_transparent_dwm_attributes(hwnd: int) -> None:
     """Enforce transparent glass DWM invariants and disable Mica system backdrop."""
@@ -429,6 +494,12 @@ def enforce_transparent_dwm_attributes(hwnd: int) -> None:
         _disable_system_backdrop(h)
 
         try:
+            val_trans = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ctypes.byref(val_trans), 4)
+        except Exception:
+            pass
+
+        try:
             val_hb = ctypes.c_int(1)
             dwmapi.DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, ctypes.byref(val_hb), 4)
         except Exception:
@@ -450,6 +521,9 @@ def _transparent_subclass_proc(
     _ref: int,
 ) -> int:
     h = int(hwnd) if hwnd else 0
+    if msg == WM_NCHITTEST and h in _click_through_hwnds:
+        return HTTRANSPARENT
+
     if msg == WM_ERASEBKGND and wparam:
         try:
             rect = wintypes.RECT()
@@ -463,6 +537,8 @@ def _transparent_subclass_proc(
     if msg == WM_NCDESTROY:
         _subclassed_hwnds.discard(h)
         _protected_hwnds.discard(h)
+        _click_through_hwnds.discard(h)
+        _had_layered_before_click_through.pop(h, None)
         _recompose_callbacks.pop(h, None)
         _composition_active.pop(h, None)
         _last_radius_px.pop(h, None)
@@ -682,6 +758,194 @@ def bring_window_to_front(hwnd: int) -> bool:
         return False
 
 
+def set_window_click_through(hwnd: int, enabled: bool) -> bool:
+    """Toggle cross-process mouse click-through via WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE."""
+    if not hwnd:
+        return False
+    h = int(hwnd)
+    if not user32.IsWindow(h):
+        if not enabled:
+            _click_through_hwnds.discard(h)
+        return False
+    try:
+        kernel32.SetLastError(0)
+        ex_style = int(user32.GetWindowLongW(h, GWL_EXSTYLE))
+        if ex_style == 0 and int(kernel32.GetLastError()) != 0:
+            return False
+        if enabled:
+            _click_through_hwnds.add(h)
+        else:
+            _click_through_hwnds.discard(h)
+        if enabled:
+            if h not in _had_layered_before_click_through:
+                _had_layered_before_click_through[h] = bool(ex_style & WS_EX_LAYERED)
+            new_style = ex_style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+            if new_style != ex_style:
+                user32.SetWindowLongW(h, GWL_EXSTYLE, new_style)
+            # Required so WS_EX_LAYERED keeps the window visible instead of invisible
+            user32.SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)
+            user32.SetWindowPos(
+                h,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+        else:
+            had_layered = _had_layered_before_click_through.pop(h, False)
+            new_style = ex_style & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+            if not had_layered:
+                new_style &= ~WS_EX_LAYERED
+            if new_style != ex_style:
+                user32.SetWindowLongW(h, GWL_EXSTYLE, new_style)
+            user32.SetWindowPos(
+                h,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+            reapply_transparent_dwm(h)
+        return True
+    except Exception:
+        return False
+
+
+def show_native_context_menu(
+    hwnd: int,
+    items: list[dict[str, Any]],
+    screen_x: int | None = None,
+    screen_y: int | None = None,
+) -> str | None:
+    """Display a native Win32 popup context menu and return the chosen item's id."""
+    if not hwnd or not user32.IsWindow(hwnd) or not items:
+        return None
+    hmenu = user32.CreatePopupMenu()
+    if not hmenu:
+        return None
+    cmd_map: dict[int, str] = {}
+    try:
+        for idx, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                continue
+            if item.get("separator"):
+                user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+                continue
+            item_id = str(item.get("id") or "")
+            label = str(item.get("label") or "")
+            if not item_id or not label:
+                continue
+            flags = MF_STRING | (MF_CHECKED if item.get("checked") else 0)
+            user32.AppendMenuW(hmenu, flags, idx, label)
+            cmd_map[idx] = item_id
+
+        cursor = get_cursor_pos()
+        if cursor is not None:
+            x, y = cursor
+        elif screen_x is not None and screen_y is not None:
+            x, y = int(round(screen_x)), int(round(screen_y))
+        else:
+            x, y = 0, 0
+
+        user32.SetForegroundWindow(hwnd)
+        selected = int(
+            user32.TrackPopupMenu(
+                hmenu,
+                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                x,
+                y,
+                0,
+                hwnd,
+                None,
+            )
+        )
+        user32.PostMessageW(hwnd, WM_NULL, 0, 0)
+        return cmd_map.get(selected)
+    except Exception:
+        return None
+    finally:
+        try:
+            user32.DestroyMenu(hmenu)
+        except Exception:
+            pass
+
+
+def query_user_notification_state() -> int:
+    """Return Windows SHQueryUserNotificationState enum value (5 = accepts notifications)."""
+    try:
+        state = ctypes.c_int(5)
+        hr = shell32.SHQueryUserNotificationState(ctypes.byref(state))
+        if hr == 0:
+            return int(state.value)
+    except Exception:
+        pass
+    return 5
+
+
+_SHELL_WINDOW_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+def get_foreground_process_info() -> dict[str, Any]:
+    """Inspect the foreground window's PID, executable filename, and fullscreen status."""
+    info: dict[str, Any] = {
+        "hwnd": 0,
+        "pid": 0,
+        "exeName": "",
+        "isFullscreen": False,
+        "quns": query_user_notification_state(),
+    }
+    try:
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return info
+        fg_hwnd = int(fg)
+        info["hwnd"] = fg_hwnd
+
+        pid_val = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid_val))
+        pid = int(pid_val.value)
+        info["pid"] = pid
+        if pid:
+            exe_path = _get_exe_path(pid)
+            if exe_path:
+                info["exeName"] = os.path.basename(exe_path)
+
+        cls_buf = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(fg, cls_buf, len(cls_buf))
+        if cls_buf.value in _SHELL_WINDOW_CLASSES:
+            return info
+
+        if not user32.IsWindowVisible(fg) or user32.IsIconic(fg):
+            return info
+
+        win_rect = wintypes.RECT()
+        if not user32.GetWindowRect(fg, ctypes.byref(win_rect)):
+            return info
+        hmon = user32.MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)
+        if not hmon:
+            return info
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return info
+        mr = mi.rcMonitor
+        tol = 2
+        if (
+            win_rect.left <= mr.left + tol
+            and win_rect.top <= mr.top + tol
+            and win_rect.right >= mr.right - tol
+            and win_rect.bottom >= mr.bottom - tol
+        ):
+            info["isFullscreen"] = True
+    except Exception:
+        pass
+    return info
+
+
 def move_and_resize_window(
     hwnd: int,
     x: int,
@@ -702,7 +966,7 @@ def move_and_resize_window(
             int(round(y)),
             max(40, int(round(width))),
             max(40, int(round(height))),
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
         )
         if radius_px is not None:
             _last_radius_px[hwnd] = int(radius_px)
@@ -739,12 +1003,10 @@ def move_and_resize_window(
                     offset_y=offset_y,
                     geo_w=geo_w,
                     geo_h=geo_h,
+                    wait=True,
                 )
         elif radius_px is not None and not _IS_WIN11:
             apply_rounded_region(hwnd, radius_px=int(radius_px), pad_px=eff_pad)
-        force_black_backdrop(hwnd)
-        # Force clean redraw so no stale frame lingers when resizing
-        user32.RedrawWindow(hwnd, None, None, 0x0085)  # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN
     except Exception:
         pass
 

@@ -134,6 +134,8 @@ const DEMO_COVERS = [
   },
 ];
 
+const DEFAULT_GAME_MODE_EXCLUDE = ["chrome.exe", "msedge.exe", "PotPlayerMini64.exe"];
+
 const DEFAULT_CONFIG = {
   appearanceMode: "system",
   themeMode: "plasma",
@@ -155,6 +157,13 @@ const DEFAULT_CONFIG = {
   showLyricsPanel: false,
   hoverExpand: true,
   floatEnabled: true,
+  reducedMotion: false,
+  gameMode: {
+    autoDetectFullscreen: true,
+    clickThrough: true,
+    includeProcesses: [],
+    excludeProcesses: [...DEFAULT_GAME_MODE_EXCLUDE],
+  },
   posX: null,
   posY: 10,
   preferredAppId: null,
@@ -165,6 +174,17 @@ const state = {
     ...DEFAULT_CONFIG,
     bgRoiPill: { ...DEFAULT_CONFIG.bgRoiPill },
     bgRoiCard: { ...DEFAULT_CONFIG.bgRoiCard },
+    gameMode: {
+      ...DEFAULT_CONFIG.gameMode,
+      includeProcesses: [],
+      excludeProcesses: [...DEFAULT_GAME_MODE_EXCLUDE],
+    },
+  },
+  gameModeStatus: {
+    active: false,
+    manual: false,
+    reason: "",
+    processName: "",
   },
   customBgDataUrl: "",
   customBgObjectUrl: "",
@@ -579,10 +599,28 @@ async function sampleActiveCover() {
 }
 
 /* ---------- Appearance & Optics ---------- */
+function isReducedMotionActive() {
+  return Boolean(state.config.reducedMotion) || Boolean(reducedMotion.matches);
+}
+
+function normalizeGameModeConfig(gm) {
+  const src = gm && typeof gm === "object" ? gm : {};
+  return {
+    autoDetectFullscreen: src.autoDetectFullscreen !== false,
+    clickThrough: src.clickThrough !== false,
+    includeProcesses: Array.isArray(src.includeProcesses) ? [...src.includeProcesses] : [],
+    excludeProcesses: Array.isArray(src.excludeProcesses)
+      ? [...src.excludeProcesses]
+      : [...DEFAULT_GAME_MODE_EXCLUDE],
+  };
+}
+
 function applyAppearanceVisuals() {
   const c = state.config;
   const isDark = getEffectiveIsDark();
+  const rm = isReducedMotionActive();
   root.dataset.theme = isDark ? "dark" : "light";
+  root.classList.toggle("reduced-motion", rm);
 
   const dot = $("paletteDot");
   dot.className = "palette-dot " + (c.themeMode === "adaptive" ? "dot-adaptive" : c.themeMode === "system" ? "dot-system" : "dot-plasma");
@@ -611,9 +649,10 @@ function applyAppearanceVisuals() {
   root.style.setProperty("--gloss-alpha", clamp(c.gloss * 0.24, 0, 0.56).toFixed(2));
   root.style.setProperty("--frost", c.frost);
 
-  const dyn = Boolean(c.liquidDynamic) && !reducedMotion.matches && c.liquidOpacity > 0;
+  const dyn = Boolean(c.liquidDynamic) && !rm && c.liquidOpacity > 0;
   $("miniIsland").classList.toggle("is-dynamic", dyn && state.previewMode !== "bubble");
-  $("miniIsland").classList.toggle("is-floating", Boolean(c.floatEnabled) && !reducedMotion.matches);
+  $("miniIsland").classList.toggle("is-floating", Boolean(c.floatEnabled) && !rm);
+  if (rm) stage3d.style.transform = "rotateX(0deg) rotateY(0deg)";
 
   if (miniLiquid) {
     miniLiquid.setPalette(activePalette);
@@ -625,7 +664,8 @@ function applyAppearanceVisuals() {
       dispersion: c.dispersion,
       gloss: c.gloss,
       frost: c.frost,
-      liquidDynamic: Boolean(c.liquidDynamic) && !reducedMotion.matches,
+      liquidDynamic: Boolean(c.liquidDynamic) && !rm,
+      reducedMotion: rm,
       mode: state.previewMode,
     });
   }
@@ -1026,7 +1066,137 @@ $("clearBgBtn").addEventListener("click", async () => {
   announce("已清除背景图片");
 });
 
-/* ---------- TAB 2: General ---------- */
+/* ---------- TAB 2: Game Mode ---------- */
+function renderGameModeStatus() {
+  const badge = $("gameModeStatusBadge");
+  const s = state.gameModeStatus || {};
+  const active = Boolean(s.active);
+  if (badge) {
+    badge.classList.toggle("active", active);
+    if (!active) {
+      badge.textContent = "未开启";
+    } else if (s.reason === "manual") {
+      badge.textContent = "运行中 · 手动";
+    } else if (s.reason === "include_process") {
+      badge.textContent = `运行中 · ${s.processName || "指定进程"}`;
+    } else {
+      badge.textContent = `运行中 · 全屏检测${s.processName ? " (" + s.processName + ")" : ""}`;
+    }
+  }
+  const chk = $("chkGameModeManual");
+  if (chk) chk.checked = active;
+}
+
+function renderProcessList(listId, fieldKey) {
+  const wrap = $(listId);
+  if (!wrap) return;
+  const gm = normalizeGameModeConfig(state.config.gameMode);
+  const items = gm[fieldKey] || [];
+  wrap.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("span");
+    empty.className = "proc-empty";
+    empty.textContent = "暂无进程";
+    wrap.append(empty);
+    return;
+  }
+  items.forEach((proc) => {
+    const chip = document.createElement("span");
+    chip.className = "proc-chip";
+    const text = document.createElement("span");
+    text.textContent = proc;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("aria-label", `移除 ${proc}`);
+    btn.textContent = "×";
+    btn.addEventListener("click", () => {
+      const curGm = normalizeGameModeConfig(state.config.gameMode);
+      curGm[fieldKey] = curGm[fieldKey].filter((p) => p.toLowerCase() !== proc.toLowerCase());
+      state.config.gameMode = curGm;
+      renderProcessList(listId, fieldKey);
+      persistConfig({ gameMode: curGm }, true);
+    });
+    chip.append(text, btn);
+    wrap.append(chip);
+  });
+}
+
+function addProcessEntry(inputId, listId, fieldKey) {
+  const input = $(inputId);
+  if (!input) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  const curGm = normalizeGameModeConfig(state.config.gameMode);
+  if (!curGm[fieldKey].some((p) => p.toLowerCase() === raw.toLowerCase())) {
+    curGm[fieldKey].push(raw);
+    state.config.gameMode = curGm;
+    renderProcessList(listId, fieldKey);
+    persistConfig({ gameMode: curGm }, true);
+    announce(`已添加进程：${raw}`);
+  }
+  input.value = "";
+}
+
+$("chkGameModeManual").addEventListener("change", async () => {
+  const on = $("chkGameModeManual").checked;
+  const prevStatus = { ...state.gameModeStatus };
+  const a = api();
+  if (a && a.set_game_mode) {
+    try {
+      const res = await a.set_game_mode(on);
+      if (res) state.gameModeStatus = res;
+    } catch {
+      state.gameModeStatus = prevStatus;
+      renderGameModeStatus();
+      announce("切换游戏模式失败，请重试");
+      return;
+    }
+  } else {
+    state.gameModeStatus = { active: on, manual: on, reason: on ? "manual" : "", processName: "" };
+  }
+  renderGameModeStatus();
+  announce(on ? "已手动开启游戏模式" : "已退出游戏模式");
+});
+
+$("chkGameAutoDetect").addEventListener("change", () => {
+  const gm = normalizeGameModeConfig(state.config.gameMode);
+  gm.autoDetectFullscreen = $("chkGameAutoDetect").checked;
+  state.config.gameMode = gm;
+  persistConfig({ gameMode: gm }, true);
+});
+
+$("chkGameClickThrough").addEventListener("change", () => {
+  const gm = normalizeGameModeConfig(state.config.gameMode);
+  gm.clickThrough = $("chkGameClickThrough").checked;
+  state.config.gameMode = gm;
+  persistConfig({ gameMode: gm }, true);
+});
+
+$("addIncludeProcBtn").addEventListener("click", () => addProcessEntry("inputIncludeProc", "includeProcList", "includeProcesses"));
+$("inputIncludeProc").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); addProcessEntry("inputIncludeProc", "includeProcList", "includeProcesses"); }
+});
+$("addExcludeProcBtn").addEventListener("click", () => addProcessEntry("inputExcludeProc", "excludeProcList", "excludeProcesses"));
+$("inputExcludeProc").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); addProcessEntry("inputExcludeProc", "excludeProcList", "excludeProcesses"); }
+});
+$("resetExcludeProcBtn").addEventListener("click", () => {
+  const gm = normalizeGameModeConfig(state.config.gameMode);
+  gm.excludeProcesses = [...DEFAULT_GAME_MODE_EXCLUDE];
+  state.config.gameMode = gm;
+  renderProcessList("excludeProcList", "excludeProcesses");
+  persistConfig({ gameMode: gm }, true);
+  announce("已恢复默认排除进程名单");
+});
+
+/* ---------- TAB 3: General ---------- */
+$("chkReducedMotion").addEventListener("change", () => {
+  const on = $("chkReducedMotion").checked;
+  persistConfig({ reducedMotion: on }, true);
+  applyAppearanceVisuals();
+  announce(on ? "已开启减少动画 / 动态效果" : "已恢复动态效果");
+});
+
 $("chkLaunchStartup").addEventListener("change", async () => {
   const next = $("chkLaunchStartup").checked;
   const a = api();
@@ -1123,15 +1293,33 @@ window.__onSystemTheme = (theme) => {
   applyAppearanceVisuals();
 };
 
+window.__onGameMode = (payload) => {
+  if (!payload || typeof payload !== "object") return;
+  state.gameModeStatus = {
+    active: Boolean(payload.active),
+    manual: Boolean(payload.manual),
+    reason: payload.reason || "",
+    processName: payload.processName || "",
+  };
+  renderGameModeStatus();
+};
+
 /* ---------- Hydrate & Bootstrap ---------- */
 function hydrateAll() {
   const c = state.config;
+  c.gameMode = normalizeGameModeConfig(c.gameMode);
   $("selAppearance").value = ["system", "dark", "light"].includes(c.appearanceMode) ? c.appearanceMode : "system";
   $("selPalette").value = ["plasma", "adaptive", "system"].includes(c.themeMode) ? c.themeMode : "plasma";
   $("chkDynamic").checked = Boolean(c.liquidDynamic);
   $("chkHoverExpand").checked = Boolean(c.hoverExpand);
   $("chkFloat").checked = c.floatEnabled !== false;
+  $("chkReducedMotion").checked = Boolean(c.reducedMotion);
   $("chkLaunchStartup").checked = Boolean(state.autoStart);
+  $("chkGameAutoDetect").checked = Boolean(c.gameMode.autoDetectFullscreen);
+  $("chkGameClickThrough").checked = Boolean(c.gameMode.clickThrough);
+  renderGameModeStatus();
+  renderProcessList("includeProcList", "includeProcesses");
+  renderProcessList("excludeProcList", "excludeProcesses");
   for (const r of document.querySelectorAll('input[name="backgroundMode"]')) {
     r.checked = r.value === c.bgImageMode;
   }
@@ -1157,6 +1345,7 @@ async function bootstrap() {
       state.autoStart = Boolean(p.autoStart);
       if (p.theme) state.systemTheme = p.theme;
       if (p.media) state.media = p.media;
+      if (p.gameModeStatus) state.gameModeStatus = p.gameModeStatus;
     } catch {}
   }
   hydrateAll();

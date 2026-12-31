@@ -45,6 +45,15 @@
               </svg>
               <span>外观</span>
             </button>
+            <button class="nav-btn" type="button" role="tab" data-tab="gamemode" aria-selected="false" aria-controls="panel-gamemode">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="6" width="20" height="12" rx="4" />
+                <path d="M6 12h4M8 10v4" />
+                <circle cx="15.5" cy="11" r="1" fill="currentColor" stroke="none" />
+                <circle cx="18" cy="13" r="1" fill="currentColor" stroke="none" />
+              </svg>
+              <span>游戏模式</span>
+            </button>
             <button class="nav-btn" type="button" role="tab" data-tab="general" aria-selected="false" aria-controls="panel-general">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" />
@@ -284,26 +293,124 @@
               <div class="grid-2">
                 <div class="form-row">
                   <label class="form-label" for="chkHoverExpand"><strong>悬停自动展开</strong></label>
-                  <label class="switch">
-                    <input id="chkHoverExpand" type="checkbox" />
-                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                  <label class="mood">
+                    <input id="chkHoverExpand" type="checkbox" role="switch" />
+                    <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
                   </label>
                 </div>
                 <div class="form-row">
                   <label class="form-label" for="chkFloat"><strong>3D 悬浮视差</strong></label>
-                  <label class="switch">
-                    <input id="chkFloat" type="checkbox" />
-                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                  <label class="mood">
+                    <input id="chkFloat" type="checkbox" role="switch" />
+                    <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
                   </label>
                 </div>
               </div>
             </div>
           </section>
 
-          <!-- TAB 2: 通用 -->
+          <!-- TAB 2: 游戏模式 -->
+          <section id="panel-gamemode" class="tab-panel" role="tabpanel" aria-label="游戏模式" hidden>
+            <div class="section-head">
+              <h2>游戏模式</h2>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>当前状态</h3>
+                <span id="gameModeStatusBadge" class="status-badge">未开启</span>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkGameModeManual">
+                  <strong>手动开启游戏模式</strong>
+                  <span class="form-hint">切换为极低功耗静态贴边球并暂停 WebGL 与高频刷新</span>
+                </label>
+                <label class="mood">
+                  <input id="chkGameModeManual" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>检测与贴边行为</h3>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkGameAutoDetect">
+                  <strong>自动检测全屏游戏 / 应用</strong>
+                  <span class="form-hint">前台进入全屏或独占模式时自动切入游戏模式，退出后恢复</span>
+                </label>
+                <label class="mood">
+                  <input id="chkGameAutoDetect" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkGameClickThrough">
+                  <strong>游戏模式启用鼠标穿透防误触</strong>
+                  <span class="form-hint">穿透状态下贴边球不拦截鼠标点击，请通过系统托盘右键菜单退出游戏模式</span>
+                </label>
+                <label class="mood">
+                  <input id="chkGameClickThrough" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>进程名单</h3>
+              </div>
+              <div class="proc-group">
+                <div class="proc-group-head">
+                  <strong>强制触发游戏模式进程</strong>
+                  <span class="form-hint">命中前台进程名时直接进入游戏模式（例如 game.exe）</span>
+                </div>
+                <div id="includeProcList" class="proc-list"></div>
+                <div class="proc-input-row">
+                  <input id="inputIncludeProc" class="text-input" type="text" placeholder="输入进程名，如 cs2.exe" />
+                  <button id="addIncludeProcBtn" class="btn sm" type="button">添加</button>
+                </div>
+              </div>
+
+              <div class="proc-group">
+                <div class="proc-group-head">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <strong>排除全屏检测进程</strong>
+                    <button id="resetExcludeProcBtn" class="chip sm" type="button">恢复默认</button>
+                  </div>
+                  <span class="form-hint">防止全屏观看视频或浏览网页时误触发游戏模式</span>
+                </div>
+                <div id="excludeProcList" class="proc-list"></div>
+                <div class="proc-input-row">
+                  <input id="inputExcludeProc" class="text-input" type="text" placeholder="输入进程名，如 chrome.exe" />
+                  <button id="addExcludeProcBtn" class="btn sm" type="button">添加</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 3: 通用 -->
           <section id="panel-general" class="tab-panel" role="tabpanel" aria-label="通用" hidden>
             <div class="section-head">
               <h2>通用</h2>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>动效与辅助</h3>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkReducedMotion">
+                  <strong>减少动画 / 动态效果</strong>
+                  <span class="form-hint">最大限度减少背景动态、形态切换与悬浮动效，保留基础媒体信息与静态背景图片</span>
+                </label>
+                <label class="mood">
+                  <input id="chkReducedMotion" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
+                </label>
+              </div>
             </div>
 
             <div class="glass-card">
@@ -312,9 +419,9 @@
               </div>
               <div class="form-row">
                 <label class="form-label" for="chkLaunchStartup"><strong>开机自启</strong></label>
-                <label class="switch">
-                  <input id="chkLaunchStartup" type="checkbox" />
-                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                <label class="mood">
+                  <input id="chkLaunchStartup" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
                 </label>
               </div>
               <div class="form-row">

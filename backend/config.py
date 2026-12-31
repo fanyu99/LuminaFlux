@@ -21,6 +21,8 @@ RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _CONFIG_LOCK = threading.Lock()
 _MIGRATED = False
 
+DEFAULT_GAME_MODE_EXCLUDE = ["chrome.exe", "msedge.exe", "PotPlayerMini64.exe"]
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "appearanceMode": "system", # "system" | "dark" | "light"
     "themeMode": "plasma",      # "plasma" | "adaptive" | "system"
@@ -42,6 +44,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "showLyricsPanel": False,
     "hoverExpand": True,
     "floatEnabled": True,
+    "reducedMotion": False,
+    "gameMode": {
+        "autoDetectFullscreen": True,
+        "clickThrough": True,
+        "includeProcesses": [],
+        "excludeProcesses": list(DEFAULT_GAME_MODE_EXCLUDE),
+    },
     "posX": None,             # None = top-center of primary work area
     "posY": 10,
     "preferredAppId": None,   # None = auto-follow playing session
@@ -221,6 +230,23 @@ def _clamp_float(val: Any, low: float, high: float, default: float) -> float:
     return max(low, min(high, f))
 
 
+def _normalize_process_list(val: Any, default: list[str]) -> list[str]:
+    if not isinstance(val, (list, tuple, set)):
+        return list(default)
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in val:
+        name = str(item or "").strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(name)
+    return result
+
+
 def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     cfg = dict(DEFAULT_CONFIG)
     raw_dict = data if isinstance(data, dict) else {}
@@ -267,6 +293,20 @@ def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     cfg["showLyricsPanel"] = bool(cfg.get("showLyricsPanel", False))
     cfg["hoverExpand"] = bool(cfg.get("hoverExpand", True))
     cfg["floatEnabled"] = bool(cfg.get("floatEnabled", True))
+    cfg["reducedMotion"] = bool(cfg.get("reducedMotion", False))
+    cfg.pop("orbDefaultEdge", None)
+
+    raw_gm = raw_dict.get("gameMode") if isinstance(raw_dict.get("gameMode"), dict) else {}
+    cfg["gameMode"] = {
+        "autoDetectFullscreen": bool(raw_gm.get("autoDetectFullscreen", True)),
+        "clickThrough": bool(raw_gm.get("clickThrough", True)),
+        "includeProcesses": _normalize_process_list(raw_gm.get("includeProcesses"), []),
+        "excludeProcesses": (
+            _normalize_process_list(raw_gm.get("excludeProcesses"), DEFAULT_GAME_MODE_EXCLUDE)
+            if "excludeProcesses" in raw_gm
+            else list(DEFAULT_GAME_MODE_EXCLUDE)
+        ),
+    }
 
     pos_x = cfg.get("posX")
     if pos_x is not None:
@@ -305,7 +345,11 @@ def save_config(updates: dict[str, Any]) -> dict[str, Any]:
     with _CONFIG_LOCK:
         current = _load_config_unlocked()
         if isinstance(updates, dict):
-            current.update(updates)
+            merged_updates = dict(updates)
+            if isinstance(merged_updates.get("gameMode"), dict):
+                current_gm = current.get("gameMode") if isinstance(current.get("gameMode"), dict) else {}
+                merged_updates["gameMode"] = {**current_gm, **merged_updates["gameMode"]}
+            current.update(merged_updates)
         normalized = normalize_config(current)
         path = get_config_path()
         tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"

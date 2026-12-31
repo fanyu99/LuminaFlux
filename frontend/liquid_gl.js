@@ -265,6 +265,8 @@
       this._rafPending = false;
       this._frameId = null;
       this._visible = true;
+      this.paused = false;
+      this.reducedMotion = false;
       this._contextLost = false;
       this._geometryDirty = true;
       this._dpr = 1;
@@ -348,13 +350,26 @@
     }
 
     _requestFrame() {
-      if (this._rafPending || !this._visible || this._contextLost) return;
+      if (this._rafPending || !this._visible || this.paused || this._contextLost) return;
       this._rafPending = true;
       this._frameId = requestAnimationFrame((t) => {
         this._frameId = null;
         this._rafPending = false;
-        if (this._visible && !this._contextLost) this._frame(t);
+        if (this._visible && !this.paused && !this._contextLost) this._frame(t);
       });
+    }
+
+    setPaused(paused) {
+      this.paused = Boolean(paused);
+      if (this.paused) {
+        if (this._frameId !== null) cancelAnimationFrame(this._frameId);
+        this._frameId = null;
+        this._rafPending = false;
+        if (this.gl) this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+        return;
+      }
+      this.lastTime = performance.now();
+      this.invalidate();
     }
 
     setVisible(visible) {
@@ -443,6 +458,17 @@
         this.liquidDynamic = params.liquidDynamic;
         changed = true;
       }
+      if (typeof params.paused === "boolean" && this.paused !== params.paused) {
+        this.setPaused(params.paused);
+      }
+      if (typeof params.reducedMotion === "boolean" && this.reducedMotion !== params.reducedMotion) {
+        this.reducedMotion = params.reducedMotion;
+        if (this.reducedMotion) {
+          this.mouseX = this.targetMouseX = 0.5;
+          this.mouseY = this.targetMouseY = 0.5;
+        }
+        changed = true;
+      }
       if (typeof params.mode === "string" && this.mode !== params.mode) {
         this.mode = params.mode;
         this._geometryDirty = true;
@@ -469,22 +495,36 @@
     }
 
     _frame(now) {
+      if (this.paused) return;
       const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
       this.lastTime = now;
 
-      if (this.liquidDynamic) {
+      if (this.liquidDynamic && !this.reducedMotion) {
         this.simTime += dt * this.speed;
       }
 
-      const mLerp = 1.0 - Math.exp(-dt * 4.5);
-      this.mouseX += (this.targetMouseX - this.mouseX) * mLerp;
-      this.mouseY += (this.targetMouseY - this.mouseY) * mLerp;
+      if (this.reducedMotion) {
+        this.mouseX = 0.5;
+        this.mouseY = 0.5;
+        this.targetMouseX = 0.5;
+        this.targetMouseY = 0.5;
+      } else {
+        const mLerp = 1.0 - Math.exp(-dt * 4.5);
+        this.mouseX += (this.targetMouseX - this.mouseX) * mLerp;
+        this.mouseY += (this.targetMouseY - this.mouseY) * mLerp;
+      }
 
-      const cLerp = 1.0 - Math.exp(-dt * 3.0);
+      const cLerp = this.reducedMotion ? 1.0 : (1.0 - Math.exp(-dt * 3.0));
       lerpVec3(this.currentColors.base, this.targetColors.base, cLerp);
       lerpVec3(this.currentColors.primary, this.targetColors.primary, cLerp);
       lerpVec3(this.currentColors.secondary, this.targetColors.secondary, cLerp);
       lerpVec3(this.currentColors.accent, this.targetColors.accent, cLerp);
+
+      if (this.gl && this.prog) {
+        if (this._geometryDirty || now < this._transitionUntil || this._dpr !== Math.min(window.devicePixelRatio || 1, 2)) {
+          this.resize();
+        }
+      }
 
       // Notify backend Composition backdrop clip rect (~25Hz stationary, ~60Hz during morph)
       const clipInterval = now < this._transitionUntil ? 16 : 40;
@@ -505,9 +545,6 @@
       }
 
       if (this.gl && this.prog) {
-        if (this._geometryDirty || now < this._transitionUntil || this._dpr !== Math.min(window.devicePixelRatio || 1, 2)) {
-          this.resize();
-        }
         const gl = this.gl;
         if (this.glassAlpha <= 0.001) {
           gl.clear(gl.COLOR_BUFFER_BIT);
@@ -538,6 +575,7 @@
         }
       }
 
+      if (this.reducedMotion) return;
       const mouseMoving =
         Math.abs(this.targetMouseX - this.mouseX) > 0.0001 ||
         Math.abs(this.targetMouseY - this.mouseY) > 0.0001;
