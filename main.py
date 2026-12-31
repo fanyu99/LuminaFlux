@@ -854,13 +854,28 @@ class FluidCloudApp:
         height: float,
         radius: float | None = 26,
         pad: float | None = None,
+        clip: dict[str, Any] | list[float] | None = None,
     ) -> bool:
         if self.hwnd:
             w = int(round(width))
             h = int(round(height))
             r = int(round(radius)) if radius is not None else None
             p = WINDOW_PAD if pad is None else int(round(pad))
-            move_and_resize_window(self.hwnd, int(round(x)), int(round(y)), w, h, radius_px=r, pad_px=p)
+            clip_rect: tuple[float, float, float, float] | None = None
+            if isinstance(clip, (list, tuple)) and len(clip) == 4:
+                clip_rect = (float(clip[0]), float(clip[1]), float(clip[2]), float(clip[3]))
+            elif isinstance(clip, dict) and all(k in clip for k in ("x", "y", "w", "h")):
+                clip_rect = (float(clip["x"]), float(clip["y"]), float(clip["w"]), float(clip["h"]))
+            move_and_resize_window(
+                self.hwnd,
+                int(round(x)),
+                int(round(y)),
+                w,
+                h,
+                radius_px=r,
+                pad_px=p,
+                clip_rect=clip_rect,
+            )
             return True
         return False
 
@@ -915,7 +930,7 @@ class _BridgeProxy:
     def clear_bg_image(self): return self._app.clear_bg_image()
     def set_backdrop_visible(self, visible): return self._app.set_backdrop_visible(visible)
     def set_autostart(self, enabled): return self._app.set_autostart(enabled)
-    def set_window_bounds(self, x, y, w, h, radius=26, pad=None): return self._app.set_window_bounds(x, y, w, h, radius, pad)
+    def set_window_bounds(self, x, y, w, h, radius=26, pad=None, clip=None): return self._app.set_window_bounds(x, y, w, h, radius, pad, clip)
     def update_backdrop_clip(self, x, y, w, h, radius): return self._app.update_backdrop_clip(x, y, w, h, radius)
     def get_window_rect(self): return self._app.get_window_rect()
     def reset_position(self): return self._app.reset_position()

@@ -20,6 +20,8 @@
   --surface-hover: rgba(255, 255, 255, 0.22);
   --border-soft: rgba(255, 255, 255, 0.24);
   --easing-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-liquid: cubic-bezier(0.22, 1, 0.36, 1);
+  --morph-duration: 650ms;
   --mood-duration: 0.75s;
   --pad: 20px;
   --float-amp: 7px;
@@ -151,6 +153,8 @@ html.app-hidden *::after {
 /* Floating Liquid Glass Shell */
 .liquid-cloud {
   position: relative;
+  left: 0;
+  top: 0;
   z-index: 2;
   width: 100%;
   border-radius: 27px;
@@ -166,7 +170,20 @@ html.app-hidden *::after {
   cursor: grab;
   transform-style: preserve-3d;
   will-change: transform;
-  transition: border-radius 0.24s var(--easing-spring), box-shadow 0.45s ease;
+  transition: border-radius var(--morph-duration) var(--ease-liquid), box-shadow 0.45s ease;
+}
+.liquid-cloud.is-morphing {
+  overflow: hidden;
+  transition:
+    width var(--morph-duration) var(--ease-liquid),
+    height var(--morph-duration) var(--ease-liquid),
+    border-radius var(--morph-duration) var(--ease-liquid),
+    left var(--morph-duration) var(--ease-liquid),
+    top var(--morph-duration) var(--ease-liquid),
+    box-shadow 0.45s ease;
+}
+.liquid-cloud.is-morph-init {
+  transition: none !important;
 }
 body.theme-light .liquid-cloud {
   border-color: rgba(255, 255, 255, 0.42);
@@ -180,12 +197,12 @@ body.theme-light .liquid-cloud {
 .liquid-cloud:active { cursor: grabbing; }
 
 .liquid-cloud.mode-pill {
-  width: 100%;
-  height: 100%;
+  width: 362px;
+  height: 54px;
   border-radius: 27px;
 }
 .liquid-cloud.mode-expanded {
-  width: 100%;
+  width: 356px;
   height: auto;
   min-height: 0;
   overflow: visible;
@@ -194,8 +211,8 @@ body.theme-light .liquid-cloud {
 }
 .liquid-cloud.mode-expanded:active { cursor: default; }
 .liquid-cloud.mode-bubble {
-  width: 100%;
-  height: 100%;
+  width: 60px;
+  height: 60px;
   border-radius: 30px;
   margin-top: 0;
 }
@@ -258,6 +275,15 @@ body.theme-light .drag-handle span { background: rgba(15, 23, 42, 0.22); }
 }
 
 .view { position: relative; z-index: 3; transform-style: preserve-3d; }
+
+@keyframes viewMorphIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.view.view-morph-in {
+  animation: viewMorphIn 360ms var(--ease-liquid) both;
+}
 
 /* Icons */
 .icon {
@@ -791,4 +817,9 @@ body.theme-light .progress-track { background: rgba(15, 23, 42, 0.16); }
   color: #f8fafc;
   white-space: nowrap;
   pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-cloud.is-morphing { transition: none !important; }
+  .view.view-morph-in { animation: none !important; }
 }

@@ -486,18 +486,21 @@
       lerpVec3(this.currentColors.secondary, this.targetColors.secondary, cLerp);
       lerpVec3(this.currentColors.accent, this.targetColors.accent, cLerp);
 
-      // Notify backend Composition backdrop clip rect (~25Hz throttle) when floating shell moves
-      if (typeof this.onShellRect === "function" && now - this._lastClipSentAt >= 40) {
+      // Notify backend Composition backdrop clip rect (~25Hz stationary, ~60Hz during morph)
+      const clipInterval = now < this._transitionUntil ? 16 : 40;
+      if (typeof this.onShellRect === "function" && now - this._lastClipSentAt >= clipInterval) {
         this._lastClipSentAt = now;
         const bRect = this.shellEl.getBoundingClientRect();
+        const liveRadius = this._radius / Math.max(1, this._dpr);
         const moved =
           Math.abs(bRect.left - this._lastClipRect.x) >= 0.75 ||
           Math.abs(bRect.top - this._lastClipRect.y) >= 0.75 ||
           Math.abs(bRect.width - this._lastClipRect.w) >= 0.75 ||
-          Math.abs(bRect.height - this._lastClipRect.h) >= 0.75;
+          Math.abs(bRect.height - this._lastClipRect.h) >= 0.75 ||
+          Math.abs(liveRadius - (this._lastClipRect.r || 0)) >= 0.5;
         if (moved && bRect.width > 4 && bRect.height > 4) {
-          this._lastClipRect = { x: bRect.left, y: bRect.top, w: bRect.width, h: bRect.height };
-          this.onShellRect(bRect.left, bRect.top, bRect.width, bRect.height);
+          this._lastClipRect = { x: bRect.left, y: bRect.top, w: bRect.width, h: bRect.height, r: liveRadius };
+          this.onShellRect(bRect.left, bRect.top, bRect.width, bRect.height, liveRadius);
         }
       }
 

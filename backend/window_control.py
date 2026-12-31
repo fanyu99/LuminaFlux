@@ -690,6 +690,7 @@ def move_and_resize_window(
     height: int,
     radius_px: int | None = None,
     pad_px: int | None = None,
+    clip_rect: tuple[float, float, float, float] | None = None,
 ) -> None:
     if not hwnd:
         return
@@ -716,17 +717,26 @@ def move_and_resize_window(
                 h = max(1.0, float(rect.bottom - rect.top))
                 dpi = _get_dpi_for_window(hwnd)
                 scale = dpi / 96.0
-                pad_scaled = eff_pad * scale
-                geo_w = max(4.0, w - 2.0 * pad_scaled)
-                geo_h = max(4.0, h - 2.0 * pad_scaled)
+                if clip_rect is not None and len(clip_rect) == 4:
+                    cx, cy, cw, ch = clip_rect
+                    offset_x = float(cx) * scale
+                    offset_y = float(cy) * scale
+                    geo_w = max(4.0, float(cw) * scale)
+                    geo_h = max(4.0, float(ch) * scale)
+                else:
+                    pad_scaled = eff_pad * scale
+                    offset_x = pad_scaled
+                    offset_y = pad_scaled
+                    geo_w = max(4.0, w - 2.0 * pad_scaled)
+                    geo_h = max(4.0, h - 2.0 * pad_scaled)
                 r_scaled = min(float(eff_radius) * scale, geo_w * 0.5, geo_h * 0.5)
                 _composition_backdrop.update_geometry(
                     hwnd,
                     w,
                     h,
                     r_scaled,
-                    offset_x=pad_scaled,
-                    offset_y=pad_scaled,
+                    offset_x=offset_x,
+                    offset_y=offset_y,
                     geo_w=geo_w,
                     geo_h=geo_h,
                 )

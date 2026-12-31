@@ -5,6 +5,8 @@
 (function () {
   const PAD = 20; // matches CSS --pad (room for anti-gravity float & 3D tilt)
   const MAX_TILT = 5; // -5deg ~ +5deg
+  const MORPH_DURATION_MS = 650;
+  const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
   const SIZES = {
     pill: { w: 362, h: 54, r: 27 },
     cardBase: { w: 356, h: 218, r: 26 },
@@ -179,6 +181,7 @@
     pendingConfig: {},
     configSaveInFlight: false,
     windowBoundsInFlight: false,
+    windowBoundsPromise: null,
     pendingWindowBounds: null,
 
     // Window rect & work area in screen pixels
@@ -191,13 +194,21 @@
     isPointerInside: false,
     isDragging: false,
     isSeeking: false,
+
+    // Morph state
+    isMorphing: false,
+    morphToken: 0,
+    morphSettleTimer: null,
+    morphTargetRect: null,
+    morphTargetRadius: SIZES.pill.r,
   };
 
   const liquid = new window.LiquidGL(els.canvas, els.shell);
-  liquid.onShellRect = (x, y, w, h) => {
+  liquid.onShellRect = (x, y, w, h, r) => {
     const a = api();
     if (a && a.update_backdrop_clip) {
-      a.update_backdrop_clip(x, y, w, h, currentRadius()).catch(() => {});
+      const radius = typeof r === "number" && isFinite(r) ? r : currentRadius();
+      a.update_backdrop_clip(x, y, w, h, radius).catch(() => {});
     }
   };
 
@@ -205,24 +216,29 @@
     return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
   }
 
-  function queueWindowBounds(rect, radius, pad = null) {
+  function queueWindowBounds(rect, radius, pad = null, clip = null) {
     const a = api();
-    if (!a || !a.set_window_bounds) return;
-    state.pendingWindowBounds = { x: rect.x, y: rect.y, w: rect.w, h: rect.h, radius, pad };
-    if (state.windowBoundsInFlight) return;
+    if (!a || !a.set_window_bounds) return Promise.resolve();
+    state.pendingWindowBounds = { x: rect.x, y: rect.y, w: rect.w, h: rect.h, radius, pad, clip };
+    if (state.windowBoundsInFlight) return state.windowBoundsPromise || Promise.resolve();
 
     state.windowBoundsInFlight = true;
     const drain = async () => {
-      while (state.pendingWindowBounds) {
-        const bounds = state.pendingWindowBounds;
-        state.pendingWindowBounds = null;
-        try {
-          await a.set_window_bounds(bounds.x, bounds.y, bounds.w, bounds.h, bounds.radius, bounds.pad);
-        } catch (_) {}
+      try {
+        while (state.pendingWindowBounds) {
+          const bounds = state.pendingWindowBounds;
+          state.pendingWindowBounds = null;
+          try {
+            await a.set_window_bounds(bounds.x, bounds.y, bounds.w, bounds.h, bounds.radius, bounds.pad, bounds.clip);
+          } catch (_) {}
+        }
+      } finally {
+        state.windowBoundsInFlight = false;
+        state.windowBoundsPromise = null;
       }
-      state.windowBoundsInFlight = false;
     };
-    drain();
+    state.windowBoundsPromise = drain();
+    return state.windowBoundsPromise;
   }
 
   function formatTime(sec) {
@@ -753,7 +769,68 @@
     };
   }
 
+  function clearMorphInlineStyles() {
+    els.shell.style.width = "";
+    els.shell.style.height = "";
+    els.shell.style.borderRadius = "";
+    els.shell.style.left = "";
+    els.shell.style.top = "";
+  }
+
+  function clearViewMorphClasses() {
+    els.pillView.classList.remove("view-morph-in");
+    els.cardView.classList.remove("view-morph-in");
+    els.bubbleView.classList.remove("view-morph-in");
+  }
+
+  function cancelActiveMorph(applyTargetBounds = false) {
+    state.morphToken += 1;
+    if (state.morphSettleTimer !== null) {
+      clearTimeout(state.morphSettleTimer);
+      state.morphSettleTimer = null;
+    }
+    state.isMorphing = false;
+    els.shell.classList.remove("is-morphing", "is-morph-init");
+    clearMorphInlineStyles();
+    clearViewMorphClasses();
+    if (applyTargetBounds && state.morphTargetRect) {
+      state.winRect = { ...state.morphTargetRect };
+      queueWindowBounds(state.winRect, state.morphTargetRadius);
+    }
+  }
+
+  function computeTargetRectForMode(mode, anchorWinRect) {
+    const prevMode = state.mode;
+    const saved = mode === "expanded" ? SIZES.cardBase : mode === "bubble" ? SIZES.bubble : SIZES.pill;
+    let toShellW = saved.w;
+    let toShellH = saved.h;
+    const toR = saved.r;
+    if (mode === "expanded") {
+      const measured = Math.ceil(
+        els.cardView.offsetHeight ||
+        els.shell.offsetHeight ||
+        SIZES.cardBase.h
+      );
+      const maxH = Math.min(740, Math.max(420, (state.workArea.height || 900) - 24));
+      toShellH = Math.max(180, Math.min(maxH, measured));
+    }
+    const targetWinW = toShellW + PAD * 2;
+    const targetWinH = toShellH + PAD * 2;
+    const oldCx = anchorWinRect.x + anchorWinRect.w / 2;
+    let desiredX = oldCx - targetWinW / 2;
+    let desiredY = anchorWinRect.y;
+    if (mode === "bubble") {
+      const snapped = snapBubbleToNearestEdge(desiredX, anchorWinRect.y, targetWinW, targetWinH, 6);
+      desiredX = snapped.x;
+      desiredY = snapped.y;
+    }
+    void prevMode;
+    const toWinRect = clampWindowBounds(desiredX, desiredY, targetWinW, targetWinH);
+    return { toShellW, toShellH, toR, toWinRect };
+  }
+
   function syncWindowSizeAnchoredCenter() {
+    if (state.isMorphing) cancelActiveMorph(false);
     const oldCx = state.winRect.x + state.winRect.w / 2;
     const oldY = state.winRect.y;
     requestAnimationFrame(() => {
@@ -784,6 +861,62 @@
     clearTimeout(state.idleCollapseTimer);
 
     const prevMode = state.mode;
+    const shouldMorph = Boolean(impulse) && prevMode !== nextMode && !reducedMotion.matches;
+
+    if (!shouldMorph) {
+      cancelActiveMorph(false);
+      state.mode = nextMode;
+      els.shell.dataset.mode = nextMode;
+      els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble");
+      els.shell.classList.add(`mode-${nextMode}`);
+
+      els.pillView.classList.toggle("hidden", nextMode !== "pill");
+      els.cardView.classList.toggle("hidden", nextMode !== "expanded");
+      els.bubbleView.classList.toggle("hidden", nextMode !== "bubble");
+      liquid.setParams({ mode: nextMode });
+
+      if (nextMode !== "expanded") {
+        state.sourceOpen = false;
+        els.sourcePopover.classList.add("hidden");
+      }
+
+      syncWindowSizeAnchoredCenter();
+      syncBackgroundLayers();
+      liquid.invalidate(350);
+      state.activeLyricIdx = -1;
+      updateLiveProgressAndLyrics();
+      if (nextMode === "expanded" && state.config.showLyricsPanel) {
+        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
+        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+      }
+      return;
+    }
+
+    // 1. Capture current shell geometry BEFORE toggling views
+    const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
+    const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
+    const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
+    const curLeft = parseFloat(getComputedStyle(els.shell).left) || 0;
+    const curTop = parseFloat(getComputedStyle(els.shell).top) || 0;
+    const fromCx = state.winRect.x + state.winRect.w / 2 + curLeft;
+    const fromWinW = Math.round(fromShellW + PAD * 2);
+    const fromWinH = Math.round(fromShellH + PAD * 2);
+    const fromWinRect = {
+      x: Math.round(fromCx - fromWinW / 2),
+      y: Math.round(state.winRect.y + curTop),
+      w: fromWinW,
+      h: fromWinH,
+    };
+
+    // 2. Cancel previous morph timer
+    const token = ++state.morphToken;
+    if (state.morphSettleTimer !== null) {
+      clearTimeout(state.morphSettleTimer);
+      state.morphSettleTimer = null;
+    }
+    clearViewMorphClasses();
+
+    // 3. Switch mode & views
     state.mode = nextMode;
     els.shell.dataset.mode = nextMode;
     els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble");
@@ -799,14 +932,97 @@
       els.sourcePopover.classList.add("hidden");
     }
 
-    syncWindowSizeAnchoredCenter();
+    // 4. Measure target shell size cleanly
+    els.shell.classList.add("is-morph-init");
+    els.shell.classList.remove("is-morphing");
+    els.shell.style.height = "";
+    els.shell.style.left = "";
+    els.shell.style.top = "";
+    els.shell.style.width = `${nextMode === "expanded" ? SIZES.cardBase.w : nextMode === "bubble" ? SIZES.bubble.w : SIZES.pill.w}px`;
+    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode(nextMode, fromWinRect);
+
+    // 5. Compute union envelope covering both fromWinRect and toWinRect
+    const envLeft = Math.min(fromWinRect.x, toWinRect.x);
+    const envTop = Math.min(fromWinRect.y, toWinRect.y);
+    const envRight = Math.max(fromWinRect.x + fromWinRect.w, toWinRect.x + toWinRect.w);
+    const envBottom = Math.max(fromWinRect.y + fromWinRect.h, toWinRect.y + toWinRect.h);
+    const envWinRect = {
+      x: Math.round(envLeft),
+      y: Math.round(envTop),
+      w: Math.round(envRight - envLeft),
+      h: Math.round(envBottom - envTop),
+    };
+
+    // 6. Relative offsets inside envelope & initial atomic backdrop clip rect
+    const envCx = envWinRect.x + envWinRect.w / 2;
+    const fromLeft = (fromWinRect.x + fromWinRect.w / 2) - envCx;
+    const fromTop = fromWinRect.y - envWinRect.y;
+    const toLeft = (toWinRect.x + toWinRect.w / 2) - envCx;
+    const toTop = toWinRect.y - envWinRect.y;
+    const clipX = (fromWinRect.x - envWinRect.x) + PAD;
+    const clipY = (fromWinRect.y - envWinRect.y) + PAD;
+    const initClip = [clipX, clipY, fromShellW, fromShellH];
+
+    // 7. Resize native window once to envelope with atomic initial clip
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+
+    // 8. Apply `from` inline styles while transition disabled, force reflow, then enable morphing
+    els.shell.style.width = `${fromShellW}px`;
+    els.shell.style.height = `${fromShellH}px`;
+    els.shell.style.borderRadius = `${fromRadius}px`;
+    els.shell.style.left = `${fromLeft}px`;
+    els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+    els.shell.classList.remove("is-morph-init");
+    els.shell.classList.add("is-morphing");
+
+    // 9. Entrance animation for incoming view
+    const activeView = nextMode === "expanded" ? els.cardView : nextMode === "bubble" ? els.bubbleView : els.pillView;
+    activeView.classList.add("view-morph-in");
+
+    // 10. Drive WebGL2 & backdrop clip tracking at ~60Hz during morph
+    liquid.invalidate(MORPH_DURATION_MS + 40);
     syncBackgroundLayers();
+
     state.activeLyricIdx = -1;
     updateLiveProgressAndLyrics();
-    if (nextMode === "expanded" && state.config.showLyricsPanel) {
-      requestAnimationFrame(() => scrollActiveLyricToCenter(true));
-      requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
-    }
+
+    // 11. Animate to target geometry on next frame
+    requestAnimationFrame(() => {
+      if (token !== state.morphToken) return;
+      els.shell.style.width = `${toShellW}px`;
+      els.shell.style.height = `${toShellH}px`;
+      els.shell.style.borderRadius = `${toR}px`;
+      els.shell.style.left = `${toLeft}px`;
+      els.shell.style.top = `${toTop}px`;
+    });
+
+    // 12. Settle native window back to tight target bounds
+    state.morphSettleTimer = setTimeout(async () => {
+      if (token !== state.morphToken) return;
+      state.morphSettleTimer = null;
+      state.winRect = { ...toWinRect };
+      await queueWindowBounds(toWinRect, toR);
+      if (token !== state.morphToken) return;
+      state.isMorphing = false;
+      els.shell.classList.add("is-morph-init");
+      els.shell.classList.remove("is-morphing");
+      clearViewMorphClasses();
+      clearMorphInlineStyles();
+      requestAnimationFrame(() => {
+        if (token !== state.morphToken) return;
+        els.shell.classList.remove("is-morph-init");
+        liquid.resize();
+        layoutBgImage();
+        if (state.mode === "expanded" && state.config.showLyricsPanel) {
+          scrollActiveLyricToCenter(true);
+        }
+      });
+    }, MORPH_DURATION_MS + 40);
   }
 
   function setCover(imgEl, fallbackEl, src) {
@@ -1176,6 +1392,7 @@
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
       if (state.mode === "expanded" && !e.target.closest("#cardDragHandle, .card-header")) return;
 
+      if (state.isMorphing) cancelActiveMorph(true);
       dragging = true;
       state.isDragging = true;
       moved = false;
