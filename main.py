@@ -28,8 +28,12 @@ from backend.config import (
     save_custom_background_image,
     set_autostart,
 )
+from backend.credential_store import WindowsCredentialStore
 from backend.game_mode import GameModeMonitor
 from backend.lyrics_service import LyricsService, make_track_key
+from backend.quota_ccswitch import read_ccswitch_quotas
+from backend.quota_models import QuotaError
+from backend.quota_service import QuotaService
 from backend.smtc_service import SMTCService
 from backend.theme import get_windows_system_theme
 from backend.tray import TrayController
@@ -200,6 +204,13 @@ class FluidCloudApp:
             on_state_change=self._on_media_state,
             initial_locked_app_id=self.config.get("preferredAppId"),
         )
+        self.credential_store = WindowsCredentialStore()
+        self.quota_service = QuotaService(
+            providers=self.config.get("quotas", []),
+            credential_store=self.credential_store,
+            on_quotas_updated=self._on_quotas_updated,
+        )
+        self.quota_service.subscribe_busy(self._on_quota_busy)
         self.window = None
         self.hwnd: int = 0
         self.settings_window = None
@@ -312,6 +323,23 @@ class FluidCloudApp:
         if payload.get("key") == self._last_lyric_key:
             self._last_lyrics = payload
             self._push_js("__onLyricsUpdate", payload)
+
+    def _on_quotas_updated(self, quotas: list[dict[str, Any]]) -> None:
+        self._push_js("__onQuotasUpdate", quotas)
+        self._push_settings_js("__onQuotasUpdate", quotas)
+        win = self.window
+        if win is not None:
+            try:
+                data = json.dumps(quotas, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+                win.evaluate_js(
+                    f"Boolean(window.FluidCloudAPI && window.FluidCloudAPI.updateQuotas && (window.FluidCloudAPI.updateQuotas({data}), true));"
+                )
+            except Exception:
+                pass
+
+    def _on_quota_busy(self, event: dict[str, Any]) -> None:
+        self._push_js("__onQuotaBusy", event)
+        self._push_settings_js("__onQuotaBusy", event)
 
     def _compute_default_backdrop_visible(self) -> bool:
         liquid_op = float(self.config.get("liquidOpacity", self.config.get("glassAlpha", 0.78)))
@@ -611,6 +639,7 @@ class FluidCloudApp:
 
     def start_services(self) -> None:
         self.smtc.start(timeout=3.5)
+        self.quota_service.start()
         self.tray.start()
         self.game_mode.start()
         self._theme_thread = threading.Thread(target=self._theme_watch_loop, name="ThemeWatcher", daemon=True)
@@ -749,10 +778,21 @@ class FluidCloudApp:
             "theme": self.theme,
             "media": self.smtc.get_snapshot(include_cover=True),
             "gameModeStatus": self.game_mode.get_status(),
+            "quotas": self.quota_service.get_latest_quotas(),
+            "quotaPresets": self.quota_service.list_presets(),
+            "cliPresets": self.quota_service.list_cli_presets(),
         }
 
     def reset_all_config(self) -> dict[str, Any]:
+        for item in self.config.get("quotas", []):
+            cred_key = str(item.get("credentialKey") or "").strip() if isinstance(item, dict) else ""
+            if cred_key:
+                try:
+                    self.credential_store.delete_secret(cred_key)
+                except Exception:
+                    pass
         self.config = reset_config()
+        self.quota_service.set_providers(self.config.get("quotas", []))
         self.update_backdrop()
         self._broadcast_config_sync()
         return {
@@ -776,6 +816,7 @@ class FluidCloudApp:
             except Exception:
                 pass
             self._user_pref_handler = None
+        self.quota_service.stop()
         self.smtc.stop()
         self.tray.stop()
         shutdown_backdrop()
@@ -800,6 +841,7 @@ class FluidCloudApp:
             "visible": self.visible,
             "media": snap,
             "lyrics": self._last_lyrics,
+            "quotas": self.quota_service.get_latest_quotas(),
             "theme": self.theme,
             "config": self.config,
             "customBgDataUrl": load_custom_background_data_url(self.config.get("bgImagePath", "")),
@@ -838,6 +880,8 @@ class FluidCloudApp:
 
     def update_config(self, partial: dict[str, Any]) -> dict[str, Any]:
         self.config = save_config(partial)
+        if isinstance(partial, dict) and "quotas" in partial:
+            self.quota_service.set_providers(self.config.get("quotas", []))
         if isinstance(partial, dict) and any(
             k in partial
             for k in ("liquidOpacity", "glassAlpha", "bgOpacity", "bgImageMode", "bgImagePath", "blur", "appearanceMode")
@@ -854,6 +898,71 @@ class FluidCloudApp:
             self.game_mode.refresh_config()
         self._broadcast_config_sync()
         return self.config
+
+    def get_quotas(self) -> list[dict[str, Any]]:
+        return self.quota_service.get_latest_quotas()
+
+    def refresh_quotas(self, provider_id: str | None = None) -> list[dict[str, Any]] | dict[str, Any] | None:
+        if provider_id:
+            return self.quota_service.refresh_provider(str(provider_id))
+        return self.quota_service.refresh_all(force=True)
+
+    def test_quota_provider(self, provider_cfg: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(provider_cfg, dict):
+            return {"ok": False, "result": None, "rawResponse": None, "error": "Invalid provider config", "durationMs": 0}
+        return self.quota_service.test_provider(provider_cfg)
+
+    def list_quota_presets(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            "remotePresets": self.quota_service.list_presets(),
+            "cliPresets": self.quota_service.list_cli_presets(),
+        }
+
+    def import_ccswitch_quotas(self, db_path: str | None = None) -> dict[str, Any]:
+        """Import usage-query configs from CC Switch; secrets go to the credential store."""
+        try:
+            found = read_ccswitch_quotas(db_path or None)
+        except QuotaError as exc:
+            return {"ok": False, "error": str(exc), "imported": 0}
+        except Exception as exc:
+            return {"ok": False, "error": f"导入失败：{exc}", "imported": 0}
+        try:
+            for item in found:
+                cfg = item["config"]
+                self.credential_store.set_credentials(cfg["credentialKey"], item["credentials"])
+            imported_ids = {item["config"]["id"] for item in found}
+            kept = [
+                p for p in self.config.get("quotas", [])
+                if str(p.get("id")) not in imported_ids
+            ]
+            self.update_config({"quotas": kept + [item["config"] for item in found]})
+            return {"ok": True, "imported": len(found), "names": [i["config"]["name"] for i in found]}
+        except Exception as exc:
+            return {"ok": False, "error": f"导入失败：{exc}", "imported": 0}
+
+    def set_quota_credential(self, credential_key: str, secrets: dict[str, Any]) -> dict[str, Any]:
+        try:
+            key = str(credential_key)
+            self.credential_store.set_credentials(key, secrets)
+            for p in self.config.get("quotas", []):
+                if p.get("enabled", True) and str(p.get("credentialKey") or "") == key:
+                    self.quota_service.refresh_provider_async(str(p["id"]))
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_quota_credential(self, credential_key: str) -> dict[str, Any]:
+        try:
+            self.credential_store.delete_secret(str(credential_key))
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def has_quota_credential(self, credential_key: str) -> bool:
+        try:
+            return bool(self.credential_store.has_secret(str(credential_key)))
+        except Exception:
+            return False
 
     def choose_bg_image(self, from_settings: bool = False) -> dict[str, Any]:
         win = (self.settings_window if (from_settings and self.settings_window is not None) else self.window)
@@ -1039,6 +1148,15 @@ class _BridgeProxy:
     def open_context_menu(self, x=None, y=None): return self._app.open_context_menu(x, y)
     def set_game_mode(self, enabled): return self._app.set_game_mode(enabled)
     def get_game_mode_status(self): return self._app.get_game_mode_status()
+    def get_quotas(self): return self._app.get_quotas()
+    def refresh_quotas(self, provider_id=None): return self._app.refresh_quotas(provider_id)
+    def test_quota_provider(self, provider_cfg): return self._app.test_quota_provider(provider_cfg)
+    def testQuotaProvider(self, provider_cfg): return self._app.test_quota_provider(provider_cfg)
+    def list_quota_presets(self): return self._app.list_quota_presets()
+    def set_quota_credential(self, credential_key, secrets): return self._app.set_quota_credential(credential_key, secrets)
+    def delete_quota_credential(self, credential_key): return self._app.delete_quota_credential(credential_key)
+    def has_quota_credential(self, credential_key): return self._app.has_quota_credential(credential_key)
+    def import_ccswitch_quotas(self, db_path=None): return self._app.import_ccswitch_quotas(db_path)
     def hide_window(self): return self._app.hide_window()
     def quit_app(self): return self._app.quit_app()
 
@@ -1049,6 +1167,15 @@ class _SettingsBridgeProxy:
 
     def get_settings_payload(self): return self._app.get_settings_payload()
     def update_config(self, partial): return self._app.update_config(partial)
+    def get_quotas(self): return self._app.get_quotas()
+    def refresh_quotas(self, provider_id=None): return self._app.refresh_quotas(provider_id)
+    def test_quota_provider(self, provider_cfg): return self._app.test_quota_provider(provider_cfg)
+    def testQuotaProvider(self, provider_cfg): return self._app.test_quota_provider(provider_cfg)
+    def list_quota_presets(self): return self._app.list_quota_presets()
+    def set_quota_credential(self, credential_key, secrets): return self._app.set_quota_credential(credential_key, secrets)
+    def delete_quota_credential(self, credential_key): return self._app.delete_quota_credential(credential_key)
+    def has_quota_credential(self, credential_key): return self._app.has_quota_credential(credential_key)
+    def import_ccswitch_quotas(self, db_path=None): return self._app.import_ccswitch_quotas(db_path)
     def choose_bg_image(self): return self._app.choose_bg_image(from_settings=True)
     def clear_bg_image(self): return self._app.clear_bg_image()
     def set_autostart(self, enabled): return self._app.set_autostart(enabled)

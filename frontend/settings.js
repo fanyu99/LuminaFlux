@@ -167,6 +167,7 @@ const DEFAULT_CONFIG = {
   posX: null,
   posY: 10,
   preferredAppId: null,
+  quotas: [],
 };
 
 const state = {
@@ -186,6 +187,12 @@ const state = {
     reason: "",
     processName: "",
   },
+  quotaResults: [],
+  quotaPresets: [],
+  cliPresets: [],
+  editingQuotaId: null,
+  quotaNameTouched: false,
+  quotaFallbackName: "",
   customBgDataUrl: "",
   customBgObjectUrl: "",
   autoStart: false,
@@ -1197,6 +1204,501 @@ $("chkReducedMotion").addEventListener("change", () => {
   announce(on ? "已开启减少动画 / 动态效果" : "已恢复动态效果");
 });
 
+/* ---------- TAB 2: Agent Quotas ---------- */
+const QUOTA_SOURCE_LABELS = {
+  remote_template: "内置模板",
+  remote_script: "JS 脚本",
+  local_cli: "CLI 命令",
+};
+
+function makeQuotaId() {
+  return "provider_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+}
+
+function getQuotaResultMap() {
+  const map = new Map();
+  for (const r of state.quotaResults || []) {
+    if (r && r.id) map.set(String(r.id), r);
+  }
+  return map;
+}
+
+async function runButtonAction(btn, busyLabel, fn) {
+  if (btn) {
+    btn.classList.remove("is-action-ok", "is-action-err");
+    btn.classList.add("is-busy");
+  }
+  let ok = true;
+  try {
+    const res = await fn();
+    if (res === false) ok = false;
+    return res;
+  } catch (err) {
+    ok = false;
+    throw err;
+  } finally {
+    if (btn) {
+      btn.classList.remove("is-busy");
+      const cls = ok ? "is-action-ok" : "is-action-err";
+      btn.classList.add(cls);
+      setTimeout(() => btn.classList.remove(cls), 700);
+    }
+  }
+}
+
+function flashQuotaRow(id) {
+  if (!id) return;
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`.quota-item[data-quota-id="${CSS.escape(String(id))}"]`);
+    if (el) {
+      el.classList.remove("is-flash-updated");
+      void el.offsetWidth;
+      el.classList.add("is-flash-updated");
+    }
+  });
+}
+
+function formatQuotaBrief(res) {
+  if (!res) return "尚未查询";
+  if (res.isValid === false) return "失败: " + (res.invalidMessage || "未知错误");
+  const pct = typeof res.percent === "number" ? `${Math.round(res.percent)}%` : "";
+  const rem = typeof res.remaining === "number" ? `${res.remaining} ${res.unit || ""}`.trim() : "";
+  const parts = [pct, rem, res.extra || ""].filter(Boolean);
+  return parts.join(" · ") || "正常";
+}
+
+function renderQuotaProviderList() {
+  const listEl = $("quotaProviderList");
+  const emptyEl = $("quotaListEmpty");
+  if (!listEl || !emptyEl) return;
+  const items = Array.isArray(state.config.quotas) ? state.config.quotas : [];
+  listEl.innerHTML = "";
+  emptyEl.hidden = items.length > 0;
+  const resMap = getQuotaResultMap();
+
+  for (const p of items) {
+    if (!p || !p.id) continue;
+    const res = resMap.get(String(p.id));
+    const row = document.createElement("div");
+    row.className = "quota-item";
+    row.dataset.quotaId = String(p.id);
+
+    const main = document.createElement("div");
+    main.className = "quota-item-main";
+    const title = document.createElement("div");
+    title.className = "quota-item-title";
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = p.name || p.id;
+    const typeBadge = document.createElement("span");
+    typeBadge.className = "quota-badge";
+    typeBadge.textContent = QUOTA_SOURCE_LABELS[p.sourceType] || p.sourceType || "远端";
+    const statusBadge = document.createElement("span");
+    statusBadge.className = "quota-badge" + (res ? (res.isValid ? " ok" : " err") : "");
+    statusBadge.textContent = !p.enabled ? "已禁用" : (res ? (res.isValid ? "正常" : "异常") : "待刷新");
+    title.append(nameSpan, typeBadge, statusBadge);
+
+    const meta = document.createElement("div");
+    meta.className = "quota-item-meta";
+    const intervalText = (Number(p.intervalMinutes) || 0) > 0 ? `每 ${p.intervalMinutes} 分钟` : "仅手动";
+    meta.textContent = `${intervalText} · ${formatQuotaBrief(res)}`;
+    main.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "quota-item-actions";
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "chip sm";
+    toggleBtn.textContent = p.enabled ? "禁用" : "启用";
+    toggleBtn.addEventListener("click", () => handleToggleQuota(p.id, !p.enabled, toggleBtn));
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "chip sm";
+    testBtn.textContent = "刷新";
+    testBtn.addEventListener("click", async () => {
+      const a = api();
+      if (!a || !a.refresh_quotas) return announce("请在桌面客户端中刷新");
+      try {
+        await runButtonAction(testBtn, `正在刷新 ${p.name || p.id}…`, async () => {
+          await a.refresh_quotas(p.id);
+        });
+        flashQuotaRow(p.id);
+        announce(`已刷新 ${p.name || p.id}`);
+      } catch {
+        announce("刷新失败");
+      }
+    });
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn sm";
+    editBtn.textContent = "编辑";
+    editBtn.addEventListener("click", () => openQuotaEditor(p));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn sm danger";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", () => handleDeleteQuota(p.id, delBtn));
+
+    actions.append(toggleBtn, testBtn, editBtn, delBtn);
+    row.append(main, actions);
+    listEl.append(row);
+  }
+}
+
+const FALLBACK_CLI_PRESETS = {
+  claude: "npx -y ccusage@latest blocks --active --json",
+  codex: "npx -y @ccusage/codex@latest daily --json",
+  antigravity: "agy usage --json",
+};
+
+const FALLBACK_TEMPLATE_NAMES = {
+  deepseek: "DeepSeek",
+  new_api: "New API",
+  sub2api: "Sub2API",
+  openrouter: "OpenRouter",
+  siliconflow: "硅基流动",
+};
+
+const FALLBACK_CLI_NAMES = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
+
+const FALLBACK_QUOTA_PREFIXES = [
+  "星云额度",
+  "流光节点",
+  "灵动配额",
+  "极光服务",
+  "云端算力",
+  "幻影额度",
+];
+
+function generateFallbackQuotaName() {
+  const prefix = FALLBACK_QUOTA_PREFIXES[Math.floor(Math.random() * FALLBACK_QUOTA_PREFIXES.length)];
+  const num = 100 + Math.floor(Math.random() * 900);
+  return `${prefix} #${num}`;
+}
+
+function getDefaultProviderName(sourceType, templateId, cliPresetId) {
+  if (sourceType === "remote_template") {
+    const preset = (state.quotaPresets || []).find((p) => p.id === templateId);
+    return (preset && preset.name) || FALLBACK_TEMPLATE_NAMES[templateId] || "";
+  }
+  if (sourceType === "local_cli") {
+    const preset = (state.cliPresets || []).find((p) => p.id === cliPresetId);
+    return (preset && preset.name) || FALLBACK_CLI_NAMES[cliPresetId] || "";
+  }
+  return "";
+}
+
+function resolveQuotaDefaultName(sourceType, templateId, cliPresetId) {
+  const named = getDefaultProviderName(sourceType, templateId, cliPresetId);
+  if (named) return named;
+  if (!state.quotaFallbackName) {
+    state.quotaFallbackName = generateFallbackQuotaName();
+  }
+  return state.quotaFallbackName;
+}
+
+function syncAutoQuotaName() {
+  if (state.quotaNameTouched) return;
+  const st = $("qSourceType").value;
+  const tpl = $("qTemplate").value;
+  const cli = $("qCliPreset").value;
+  $("qName").value = resolveQuotaDefaultName(st, tpl, cli);
+}
+
+function cliPresetCommand(id) {
+  const p = (state.cliPresets || []).find((x) => x.id === id);
+  return (p && p.command) || FALLBACK_CLI_PRESETS[id] || "";
+}
+
+async function handleImportCcSwitch() {
+  const a = api();
+  const btn = $("quotaImportCcsBtn");
+  if (!a || !a.import_ccswitch_quotas) return announce("请在桌面客户端中导入");
+  try {
+    await runButtonAction(btn, "", async () => {
+      const res = await a.import_ccswitch_quotas();
+      if (!res || !res.ok) {
+        announce((res && res.error) || "从 CC Switch 导入失败");
+        return false;
+      }
+      announce(res.imported > 0 ? `已从 CC Switch 导入 ${res.imported} 个额度源` : "CC Switch 中没有可导入的用量查询配置");
+      return true;
+    });
+  } catch {
+    announce("从 CC Switch 导入失败");
+  }
+}
+
+function syncQuotaEditorFields() {
+  const st = $("qSourceType").value;
+  $("qGroupTemplate").hidden = st !== "remote_template";
+  $("qGroupBaseUrl").hidden = st !== "remote_template" && st !== "remote_script";
+  $("qGroupCreds").hidden = st !== "remote_template" && st !== "remote_script";
+  $("qGroupCommand").hidden = st !== "local_cli";
+  $("qGroupScript").hidden = st !== "remote_script";
+}
+
+async function openQuotaEditor(provider) {
+  const card = $("quotaEditorCard");
+  if (!card) return;
+  const editing = provider && provider.id ? provider : null;
+  state.editingQuotaId = editing ? String(editing.id) : null;
+  state.quotaFallbackName = generateFallbackQuotaName();
+  $("quotaEditorTitle").textContent = editing ? `编辑额度源 · ${editing.name || editing.id}` : "新增额度源";
+  $("qSourceType").value = editing ? (editing.sourceType || "remote_template") : "remote_template";
+  $("qEnabled").checked = editing ? editing.enabled !== false : true;
+  $("qInterval").value = editing ? String(editing.intervalMinutes ?? 10) : "10";
+  $("qLowThreshold").value = editing ? String(editing.lowThresholdPercent ?? 10) : "10";
+  $("qTemplate").value = editing ? (editing.template || "deepseek") : "deepseek";
+  $("qBaseUrl").value = editing ? (editing.baseUrl || "") : "https://api.deepseek.com";
+  $("qCliPreset").value = editing ? (editing.cliPreset || "") : "claude";
+  $("qCommand").value = editing
+    ? (Array.isArray(editing.command) ? editing.command.join(" ") : (editing.command || ""))
+    : (editing ? "" : cliPresetCommand("claude"));
+  $("qScript").value = editing ? (editing.script || "") : "";
+  if (editing) {
+    const existingName = (editing.name || "").trim();
+    $("qName").value = existingName;
+    state.quotaNameTouched = Boolean(existingName);
+  } else {
+    state.quotaNameTouched = false;
+    $("qName").value = resolveQuotaDefaultName("remote_template", "deepseek", "claude");
+  }
+  $("qName").placeholder = state.quotaFallbackName;
+  $("qApiKey").value = "";
+  $("qAccessToken").value = "";
+  $("qUserId").value = "";
+  $("qTestResultBox").hidden = true;
+
+  const hint = $("qCredHint");
+  if (hint) {
+    if (editing && editing.credentialKey && api() && api().has_quota_credential) {
+      try {
+        const has = await api().has_quota_credential(editing.credentialKey);
+        hint.textContent = has
+          ? "已保存凭据；留空将保留原凭据，填写则覆盖"
+          : "尚未保存凭据，请在下方录入";
+      } catch {
+        hint.textContent = "保存时写入 Windows 凭据管理器，留空则保留已有凭据";
+      }
+    } else {
+      hint.textContent = "保存时写入 Windows 凭据管理器，不明文写入 config.json";
+    }
+  }
+  syncQuotaEditorFields();
+  card.hidden = false;
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function collectQuotaDraft(includeInlineSecrets) {
+  const id = state.editingQuotaId || makeQuotaId();
+  const sourceType = $("qSourceType").value;
+  const credentialKey = `luminaflux.quota.${id}`;
+  const extraConfig = {};
+  const draft = {
+    id,
+    name: ($("qName").value || "").trim() || resolveQuotaDefaultName(sourceType, $("qTemplate").value, $("qCliPreset").value),
+    enabled: Boolean($("qEnabled").checked),
+    sourceType,
+    template: sourceType === "remote_template" ? $("qTemplate").value : "",
+    baseUrl: (sourceType === "remote_template" || sourceType === "remote_script") ? ($("qBaseUrl").value || "").trim() : "",
+    credentialKey: (sourceType === "remote_template" || sourceType === "remote_script") ? credentialKey : "",
+    intervalMinutes: clamp(parseInt($("qInterval").value, 10) || 0, 0, 1440),
+    lowThresholdPercent: clamp(parseFloat($("qLowThreshold").value) || 0, 0, 100),
+    cliPreset: sourceType === "local_cli" ? $("qCliPreset").value : "",
+    command: sourceType === "local_cli" ? ($("qCommand").value || "").trim() : "",
+    script: sourceType === "remote_script" ? ($("qScript").value || "") : "",
+    extraConfig,
+  };
+  const secrets = {};
+  const apiKey = ($("qApiKey").value || "").trim();
+  const accessToken = ($("qAccessToken").value || "").trim();
+  const userId = ($("qUserId").value || "").trim();
+  if (apiKey) secrets.apiKey = apiKey;
+  if (accessToken) secrets.accessToken = accessToken;
+  if (userId) secrets.userId = userId;
+  if (includeInlineSecrets && Object.keys(secrets).length > 0) {
+    draft.credentials = secrets;
+  }
+  return { draft, secrets };
+}
+
+async function handleTestQuota() {
+  const a = api();
+  const box = $("qTestResultBox");
+  const statusEl = $("qTestStatus");
+  const outEl = $("qTestOutput");
+  const btn = $("qTestBtn");
+  if (!a || !a.test_quota_provider) {
+    announce("请在桌面客户端中测试脚本");
+    return;
+  }
+  const { draft } = collectQuotaDraft(true);
+  box.hidden = false;
+  statusEl.className = "quota-test-status";
+  statusEl.textContent = "正在执行测试…";
+  outEl.textContent = "";
+  try {
+    await runButtonAction(btn, `正在测试 ${draft.name}…`, async () => {
+      const res = await a.test_quota_provider(draft);
+      const ok = Boolean(res && res.ok);
+      statusEl.className = "quota-test-status " + (ok ? "ok" : "err");
+      statusEl.textContent = ok
+        ? `测试成功 (${res.durationMs ?? 0} ms)`
+        : `测试失败 (${res?.durationMs ?? 0} ms): ${res?.error || "未知错误"}`;
+      outEl.textContent = JSON.stringify(
+        { result: res?.result, rawResponse: res?.rawResponse },
+        null,
+        2
+      );
+      return ok;
+    });
+  } catch (err) {
+    statusEl.className = "quota-test-status err";
+    statusEl.textContent = "测试调用异常";
+    outEl.textContent = String(err || "");
+  }
+}
+
+async function handleSaveQuota() {
+  const a = api();
+  const btn = $("qSaveBtn");
+  const { draft, secrets } = collectQuotaDraft(false);
+  await runButtonAction(btn, `正在保存 ${draft.name}…`, async () => {
+    const current = Array.isArray(state.config.quotas) ? [...state.config.quotas] : [];
+    const idx = current.findIndex((p) => p && String(p.id) === String(draft.id));
+    if (idx >= 0) current[idx] = draft;
+    else current.push(draft);
+    state.config.quotas = current;
+    if (a && a.update_config) {
+      await a.update_config({ quotas: current });
+    } else {
+      queueSave({ quotas: current }, true);
+    }
+    if (draft.credentialKey && Object.keys(secrets).length > 0 && a && a.set_quota_credential) {
+      await a.set_quota_credential(draft.credentialKey, secrets);
+    }
+    $("quotaEditorCard").hidden = true;
+    state.editingQuotaId = null;
+    renderQuotaProviderList();
+    flashQuotaRow(draft.id);
+    updateJsonPreview();
+    announce(`已保存额度源 ${draft.name}，正在自动同步`);
+    return true;
+  });
+}
+
+async function handleToggleQuota(id, enabled, btn) {
+  const a = api();
+  const current = Array.isArray(state.config.quotas) ? [...state.config.quotas] : [];
+  const target = current.find((p) => p && String(p.id) === String(id));
+  if (!target) return;
+  await runButtonAction(btn, `${enabled ? "正在启用" : "正在禁用"} ${target.name || id}…`, async () => {
+    target.enabled = Boolean(enabled);
+    state.config.quotas = current;
+    if (a && a.update_config) {
+      await a.update_config({ quotas: current });
+    } else {
+      queueSave({ quotas: current }, true);
+    }
+    renderQuotaProviderList();
+    flashQuotaRow(id);
+    updateJsonPreview();
+    announce(enabled ? `已启用 ${target.name || id}` : `已禁用 ${target.name || id}`);
+    return true;
+  });
+}
+
+async function handleDeleteQuota(id, btn) {
+  const a = api();
+  const current = Array.isArray(state.config.quotas) ? [...state.config.quotas] : [];
+  const target = current.find((p) => p && String(p.id) === String(id));
+  const next = current.filter((p) => p && String(p.id) !== String(id));
+  await runButtonAction(btn, `正在删除 ${target?.name || id}…`, async () => {
+    state.config.quotas = next;
+    state.quotaResults = (state.quotaResults || []).filter((r) => r && String(r.id) !== String(id));
+    if (a && a.update_config) {
+      await a.update_config({ quotas: next });
+    } else {
+      queueSave({ quotas: next }, true);
+    }
+    if (target && target.credentialKey && a && a.delete_quota_credential) {
+      try { await a.delete_quota_credential(target.credentialKey); } catch {}
+    }
+    if (state.editingQuotaId === String(id)) {
+      $("quotaEditorCard").hidden = true;
+      state.editingQuotaId = null;
+    }
+    renderQuotaProviderList();
+    updateJsonPreview();
+    announce(`已删除额度源 ${target?.name || id}`);
+    return true;
+  });
+}
+
+async function handleRefreshAllQuotas() {
+  const a = api();
+  const btn = $("quotaRefreshAllBtn");
+  if (!a || !a.refresh_quotas) return announce("请在桌面客户端中刷新");
+  try {
+    await runButtonAction(btn, "正在刷新全部额度源…", async () => {
+      const list = await a.refresh_quotas();
+      if (Array.isArray(list)) state.quotaResults = list;
+      renderQuotaProviderList();
+      return true;
+    });
+    announce("已刷新全部额度源");
+  } catch {
+    announce("刷新额度失败");
+  }
+}
+
+if ($("qName")) {
+  $("qName").addEventListener("input", () => {
+    state.quotaNameTouched = $("qName").value.trim().length > 0;
+  });
+}
+if ($("quotaImportCcsBtn")) $("quotaImportCcsBtn").addEventListener("click", handleImportCcSwitch);
+if ($("qCliPreset")) {
+  $("qCliPreset").addEventListener("change", () => {
+    const id = $("qCliPreset").value;
+    if (id) $("qCommand").value = cliPresetCommand(id);
+    syncAutoQuotaName();
+  });
+}
+if ($("quotaAddBtn")) $("quotaAddBtn").addEventListener("click", () => openQuotaEditor(null));
+if ($("quotaRefreshAllBtn")) $("quotaRefreshAllBtn").addEventListener("click", handleRefreshAllQuotas);
+if ($("qSourceType")) {
+  $("qSourceType").addEventListener("change", () => {
+    syncQuotaEditorFields();
+    syncAutoQuotaName();
+  });
+}
+if ($("qTemplate")) {
+  $("qTemplate").addEventListener("change", () => {
+    const preset = (state.quotaPresets || []).find((p) => p.id === $("qTemplate").value);
+    if (preset && preset.defaultBaseUrl && !$("qBaseUrl").value.trim()) {
+      $("qBaseUrl").value = preset.defaultBaseUrl;
+    }
+    syncAutoQuotaName();
+  });
+}
+if ($("qTestBtn")) $("qTestBtn").addEventListener("click", handleTestQuota);
+if ($("qSaveBtn")) $("qSaveBtn").addEventListener("click", handleSaveQuota);
+if ($("qCancelBtn")) {
+  $("qCancelBtn").addEventListener("click", () => {
+    $("quotaEditorCard").hidden = true;
+    state.editingQuotaId = null;
+  });
+}
+
+/* ---------- TAB 3: General ---------- */
 $("chkLaunchStartup").addEventListener("change", async () => {
   const next = $("chkLaunchStartup").checked;
   const a = api();
@@ -1304,6 +1806,11 @@ window.__onGameMode = (payload) => {
   renderGameModeStatus();
 };
 
+window.__onQuotasUpdate = (list) => {
+  state.quotaResults = Array.isArray(list) ? list : [];
+  renderQuotaProviderList();
+};
+
 /* ---------- Hydrate & Bootstrap ---------- */
 function hydrateAll() {
   const c = state.config;
@@ -1326,6 +1833,7 @@ function hydrateAll() {
   buildOpticsControls();
   renderCoverSamples();
   sampleActiveCover();
+  renderQuotaProviderList();
   applySidebarState(sidebarCollapsed, true);
   updateJsonPreview();
   requestAnimationFrame(moveNavPill);
@@ -1346,6 +1854,9 @@ async function bootstrap() {
       if (p.theme) state.systemTheme = p.theme;
       if (p.media) state.media = p.media;
       if (p.gameModeStatus) state.gameModeStatus = p.gameModeStatus;
+      if (Array.isArray(p.quotas)) state.quotaResults = p.quotas;
+      if (Array.isArray(p.quotaPresets)) state.quotaPresets = p.quotaPresets;
+      if (Array.isArray(p.cliPresets)) state.cliPresets = p.cliPresets;
     } catch {}
   }
   hydrateAll();

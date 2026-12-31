@@ -37,6 +37,18 @@
     pillPlayIcon: document.getElementById("pillPlayIcon"),
     pillBubbleBtn: document.getElementById("pillBubbleBtn"),
 
+    cardTabBar: document.getElementById("cardTabBar"),
+    cardTabPill: document.getElementById("cardTabPill"),
+    cardQuotaLowDot: document.getElementById("cardQuotaLowDot"),
+    cardMusicPane: document.getElementById("cardMusicPane"),
+    cardQuotaPane: document.getElementById("cardQuotaPane"),
+    quotaSummaryText: document.getElementById("quotaSummaryText"),
+    quotaRefreshBtn: document.getElementById("quotaRefreshBtn"),
+    cardQuotaGrid: document.getElementById("cardQuotaGrid"),
+    cardQuotaEmpty: document.getElementById("cardQuotaEmpty"),
+    quotaOpenSettingsBtn: document.getElementById("quotaOpenSettingsBtn"),
+    quotaDetailCard: document.getElementById("quotaDetailCard"),
+
     sourceBtn: document.getElementById("sourceBtn"),
     sourceName: document.getElementById("sourceName"),
     sourcePopover: document.getElementById("sourcePopover"),
@@ -115,6 +127,10 @@
 
   const state = {
     mode: "pill", // 'pill' | 'expanded' | 'bubble'
+    activeTab: "music", // 'music' | 'quota'
+    quotas: [],
+    quotaRefreshing: false,
+    selectedQuotaId: null,
     config: {
       appearanceMode: "system",
       themeMode: "plasma",
@@ -202,6 +218,10 @@
     // Window rect & work area in screen pixels
     winRect: { x: 0, y: 8, w: SIZES.pill.w, h: SIZES.pill.h },
     workArea: { left: 0, top: 0, width: 1920, height: 1040 },
+
+    // Quota detail card desired visibility (drives hover expand / collapse animation)
+    quotaDetailDesired: false,
+    quotaDetailItemId: "",
 
     // Timers
     hoverExpandTimer: null,
@@ -479,6 +499,7 @@
     root.setProperty("--glow-color", rgbNormToCss(palette.primary, 0.38));
     root.setProperty("--fab-text", "#ffffff");
     document.body.classList.toggle("theme-light", !isDark);
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
 
     liquid.setPalette(palette);
   }
@@ -557,6 +578,7 @@
   function applyFloatEnabled(enabled) {
     const on = Boolean(enabled);
     if (els.stage) els.stage.classList.toggle("is-paused", !on);
+    if (els.shell) els.shell.classList.toggle("is-floating", on);
   }
 
   function normalizeRoi(roi) {
@@ -680,6 +702,7 @@
     root.setProperty("--glass-blur", `${c.blur.toFixed(1)}px`);
 
     applyFloatEnabled(c.floatEnabled !== false);
+    if (els.shell) els.shell.classList.toggle("is-dynamic", Boolean(c.liquidDynamic));
     els.pinBtn.classList.toggle("active", Boolean(c.pinned));
     els.lyricsToggleBtn.classList.toggle("active", Boolean(c.showLyricsPanel));
     els.lyricsPanel.classList.toggle("hidden", !c.showLyricsPanel);
@@ -814,6 +837,8 @@
     els.pillView.classList.remove("view-morph-in");
     els.cardView.classList.remove("view-morph-in");
     els.bubbleView.classList.remove("view-morph-in");
+    if (els.cardMusicPane) els.cardMusicPane.classList.remove("tab-pane-in-left", "tab-pane-in-right");
+    if (els.cardQuotaPane) els.cardQuotaPane.classList.remove("tab-pane-in-left", "tab-pane-in-right");
   }
 
   function cancelActiveMorph(applyTargetBounds = false) {
@@ -829,6 +854,12 @@
       els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
       els.lyricsPanel.classList.toggle("hidden", !state.config.showLyricsPanel);
     }
+    if (els.quotaDetailCard) {
+      els.quotaDetailCard.classList.remove("is-detail-morphing", "is-detail-collapsed");
+      els.quotaDetailCard.style.removeProperty("--detail-h");
+      els.quotaDetailCard.classList.toggle("hidden", !state.quotaDetailDesired);
+      if (!state.quotaDetailDesired) els.quotaDetailCard.innerHTML = "";
+    }
     clearMorphInlineStyles();
     clearViewMorphClasses();
     if (applyTargetBounds && state.morphTargetRect) {
@@ -837,21 +868,26 @@
     }
   }
 
-  async function animateLyricsPanelToggle(show) {
+  /**
+   * Generic "expand / collapse a card panel" morph shared by the lyrics panel and the quota
+   * detail card: the native window grows to an envelope, the shell animates its height while the
+   * panel itself animates height / opacity / margin via its collapsed class.
+   */
+  async function animateCardPanelToggle(panel, show, cfg) {
+    const morphCls = cfg.morphClass;
+    const collapsedCls = cfg.collapsedClass;
+    const panelAnim = cfg.panelAnim !== false;
+
     if (state.mode !== "expanded" || isReducedMotionActive()) {
       cancelActiveMorph(false);
-      els.lyricsPanel.classList.toggle("hidden", !show);
+      cfg.applyFinal(show);
       syncWindowSizeAnchoredCenter();
-      if (show) {
-        state.activeLyricIdx = -1;
-        updateLiveProgressAndLyrics();
-        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
-        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
-      }
+      if (cfg.onInstant) cfg.onInstant(show);
       return;
     }
 
-    // 1. Capture current shell geometry BEFORE changing lyrics panel
+    // 1. Capture current shell geometry BEFORE changing the panel
+    const panelHBefore = panel.offsetHeight || 0;
     const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
     const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
     const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
@@ -875,16 +911,21 @@
     }
     clearViewMorphClasses();
 
-    // 3. Measure target card height with final lyrics visibility
+    // 3. Measure target card height with final panel visibility
     els.shell.classList.add("is-morph-init");
     els.shell.classList.remove("is-morphing");
     els.shell.style.height = "";
     els.shell.style.left = "";
     els.shell.style.top = "";
     els.shell.style.width = `${SIZES.cardBase.w}px`;
-    els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
-    els.lyricsPanel.classList.toggle("hidden", !show);
+    panel.classList.remove(morphCls, collapsedCls);
+    if (cfg.heightVar) panel.style.removeProperty(cfg.heightVar);
+    cfg.applyFinal(show);
     const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode("expanded", fromWinRect);
+    if (cfg.heightVar) {
+      const fullH = show ? (panel.offsetHeight || panelHBefore) : (panelHBefore || panel.offsetHeight || 0);
+      panel.style.setProperty(cfg.heightVar, `${fullH}px`);
+    }
 
     // 4. Compute union envelope & initial atomic clip rect
     const envLeft = Math.min(fromWinRect.x, toWinRect.x);
@@ -906,9 +947,9 @@
     const clipY = (fromWinRect.y - envWinRect.y) + PAD;
     const initClip = [clipX, clipY, fromShellW, fromShellH];
 
-    // 5. Keep lyrics panel visible during both expand and collapse animations & apply `from` inline styles
-    els.lyricsPanel.classList.remove("hidden");
-    els.lyricsPanel.classList.toggle("is-lyrics-collapsed", show);
+    // 5. Keep the panel visible during both expand and collapse animations & apply `from` inline styles
+    panel.classList.remove("hidden");
+    if (panelAnim) panel.classList.toggle(collapsedCls, show);
     els.shell.style.width = `${fromShellW}px`;
     els.shell.style.height = `${fromShellH}px`;
     els.shell.style.borderRadius = `${fromRadius}px`;
@@ -927,21 +968,16 @@
     state.morphResizing = false;
     liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
 
-    // 7. Enable morph transitions
+    // 7. Enable morph transitions & drive WebGL2 / backdrop clip tracking
     void els.shell.offsetWidth;
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
-    els.lyricsPanel.classList.add("is-lyrics-morphing");
-
-    // 8. Drive WebGL2 & backdrop clip tracking at ~60Hz during morph
+    if (panelAnim) panel.classList.add(morphCls);
     liquid.invalidate(MORPH_DURATION_MS + 40);
     syncBackgroundLayers();
-    if (show) {
-      state.activeLyricIdx = -1;
-      updateLiveProgressAndLyrics();
-    }
+    if (cfg.onMorphStart) cfg.onMorphStart(show);
 
-    // 9. Animate to target geometry on next frame
+    // 8. Animate to target geometry on next frame
     requestAnimationFrame(() => {
       if (token !== state.morphToken) return;
       els.shell.style.width = `${toShellW}px`;
@@ -949,10 +985,10 @@
       els.shell.style.borderRadius = `${toR}px`;
       els.shell.style.left = `${toLeft}px`;
       els.shell.style.top = `${toTop}px`;
-      els.lyricsPanel.classList.toggle("is-lyrics-collapsed", !show);
+      if (panelAnim) panel.classList.toggle(collapsedCls, !show);
     });
 
-    // 10. Settle native window back to tight target bounds
+    // 9. Settle native window back to tight target bounds
     state.morphSettleTimer = setTimeout(async () => {
       if (token !== state.morphToken) return;
       state.morphSettleTimer = null;
@@ -970,8 +1006,10 @@
       state.isMorphing = false;
       els.shell.classList.add("is-morph-init");
       els.shell.classList.remove("is-morphing");
-      els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
-      els.lyricsPanel.classList.toggle("hidden", !show);
+      panel.classList.remove(morphCls, collapsedCls);
+      if (cfg.heightVar) panel.style.removeProperty(cfg.heightVar);
+      cfg.applyFinal(show);
+      if (cfg.onSettled) cfg.onSettled(show);
       clearMorphInlineStyles();
       liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
       requestAnimationFrame(() => {
@@ -979,9 +1017,32 @@
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
-        if (show) scrollActiveLyricToCenter(true);
+        if (cfg.onAfterLayout) cfg.onAfterLayout(show);
       });
     }, MORPH_DURATION_MS + 40);
+  }
+
+  function animateLyricsPanelToggle(show) {
+    animateCardPanelToggle(els.lyricsPanel, show, {
+      morphClass: "is-lyrics-morphing",
+      collapsedClass: "is-lyrics-collapsed",
+      applyFinal: (s) => els.lyricsPanel.classList.toggle("hidden", !s),
+      onInstant: (s) => {
+        if (!s) return;
+        state.activeLyricIdx = -1;
+        updateLiveProgressAndLyrics();
+        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
+        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+      },
+      onMorphStart: (s) => {
+        if (!s) return;
+        state.activeLyricIdx = -1;
+        updateLiveProgressAndLyrics();
+      },
+      onAfterLayout: (s) => {
+        if (s) scrollActiveLyricToCenter(true);
+      },
+    });
   }
 
   function computeTargetRectForMode(mode, anchorWinRect) {
@@ -1075,9 +1136,12 @@
       if (nextMode !== "bubble") liquid.invalidate(350);
       state.activeLyricIdx = -1;
       updateLiveProgressAndLyrics();
-      if (nextMode === "expanded" && state.config.showLyricsPanel) {
-        requestAnimationFrame(() => scrollActiveLyricToCenter(true));
-        requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+      if (nextMode === "expanded") {
+        requestAnimationFrame(() => moveCardTabPill(true));
+        if (state.config.showLyricsPanel) {
+          requestAnimationFrame(() => scrollActiveLyricToCenter(true));
+          requestAnimationFrame(() => requestAnimationFrame(() => scrollActiveLyricToCenter(true)));
+        }
       }
       return;
     }
@@ -1229,8 +1293,9 @@
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
-        if (state.mode === "expanded" && state.config.showLyricsPanel) {
-          scrollActiveLyricToCenter(true);
+        if (state.mode === "expanded") {
+          moveCardTabPill(true);
+          if (state.config.showLyricsPanel) scrollActiveLyricToCenter(true);
         }
       });
     }, MORPH_DURATION_MS + 40);
@@ -1606,7 +1671,7 @@
     }
 
     els.shell.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button, input, label, .header-actions, .source-pill, .lyrics-panel, .popover")) return;
+      if (e.target.closest("button, input, label, .header-actions, .source-pill, .lyrics-panel, .popover, .card-tabs, .quota-pane-bar, .mini-quota-tile")) return;
       // In pill mode, ONLY allow dragging from the explicit top drag handle
       if (state.mode === "pill" && !e.target.closest("#pillDragHandle")) return;
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
@@ -1683,6 +1748,602 @@
     if (e.target.closest("button, input, label, #pillDragHandle")) return;
     setMode("expanded");
   });
+
+  // =========================================================================
+  // Tab Switcher & Fluorescent Liquid Glass Quota Ring UI
+  // =========================================================================
+  const RING_RADIUS = 21.5;
+  const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+  let ringUidCounter = 0;
+  let quotaHoverTimer = 0;
+  let quotaDetailHoverBound = false;
+
+  function pickPrimaryLimit(item) {
+    if (!item || !Array.isArray(item.groups) || item.groups.length === 0) return null;
+    const firstGroup = item.groups[0];
+    if (!firstGroup || !Array.isArray(firstGroup.limits) || firstGroup.limits.length === 0) return null;
+    const limit5h =
+      firstGroup.limits.find((l) => l && (String(l.window || "").toLowerCase() === "5h" || /\b5h\b/i.test(String(l.label || "")))) ||
+      firstGroup.limits[0];
+    return limit5h ? { groupName: String(firstGroup.name || ""), limit: limit5h } : null;
+  }
+
+  function getQuotaLowThreshold(id) {
+    const list = Array.isArray(state.config.quotas) ? state.config.quotas : [];
+    const found = list.find((p) => p && String(p.id) === String(id));
+    if (found && typeof found.lowThresholdPercent === "number" && isFinite(found.lowThresholdPercent)) {
+      return Math.max(0, Math.min(100, found.lowThresholdPercent));
+    }
+    return 10;
+  }
+
+  function isQuotaLow(item) {
+    if (!item || item.isValid === false) return true;
+    if (typeof item.percent === "number" && isFinite(item.percent)) {
+      return item.percent <= getQuotaLowThreshold(item.id);
+    }
+    return false;
+  }
+
+  function formatAmountCompact(val, unit) {
+    if (typeof val !== "number" || !isFinite(val)) return "";
+    const u = String(unit || "").trim();
+    const upper = u.toUpperCase();
+    let numStr;
+    if (Math.abs(val) >= 1000000) numStr = `${(val / 1000000).toFixed(1)}M`;
+    else if (Math.abs(val) >= 1000) numStr = `${(val / 1000).toFixed(1)}k`;
+    else if (Number.isInteger(val)) numStr = String(val);
+    else numStr = val.toFixed(val < 10 ? 2 : 1);
+
+    if (upper === "CNY" || upper === "RMB") return `¥${numStr}`;
+    if (upper === "USD") return `$${numStr}`;
+    return u ? `${numStr} ${u}` : numStr;
+  }
+
+  function formatQuotaValue(item) {
+    if (!item || item.isValid === false) return "异常";
+    const hasRem = typeof item.remaining === "number" && isFinite(item.remaining);
+    const hasUsed = typeof item.used === "number" && isFinite(item.used);
+    const hasTotal = typeof item.total === "number" && isFinite(item.total);
+    if (hasRem && hasTotal && item.total > 0) {
+      return `${formatAmountCompact(item.remaining, item.unit)}/${formatAmountCompact(item.total, "")}`;
+    }
+    if (hasRem) return formatAmountCompact(item.remaining, item.unit);
+    if (hasUsed) return `已用 ${formatAmountCompact(item.used, item.unit)}`;
+    if (typeof item.percent === "number" && isFinite(item.percent)) return `${Math.round(item.percent)}%`;
+    return "—";
+  }
+
+  function formatQuotaTime(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return String(iso);
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      return `${hh}:${mm}:${ss}`;
+    } catch (_) {
+      return String(iso);
+    }
+  }
+
+  function buildRingSvgHtml(percent, gradId, isLow) {
+    const pct = (typeof percent === "number" && isFinite(percent))
+      ? Math.max(0, Math.min(100, percent))
+      : 0;
+    const offset = (RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+    const uid = ++ringUidCounter;
+    const gid = `${gradId}_${uid}`;
+    const mid = `lgArcMask_${uid}`;
+    const wgid = `lgWaveGrad_${uid}`;
+    return `
+      <svg class="ring-svg" viewBox="0 0 56 56" aria-hidden="true">
+        <defs>
+          <linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="var(--fl-a)" />
+            <stop offset="55%" stop-color="var(--fl-mid)" />
+            <stop offset="100%" stop-color="var(--fl-b)" />
+          </linearGradient>
+          <linearGradient id="${wgid}" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="rgba(255, 255, 255, 0.85)" />
+            <stop offset="48%" stop-color="rgba(255, 255, 255, 0.14)" />
+            <stop offset="100%" stop-color="rgba(255, 255, 255, 0)" />
+          </linearGradient>
+          <mask id="${mid}">
+            <circle class="ring-mask-arc" cx="28" cy="28" r="${RING_RADIUS}"
+                    stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                    stroke-dashoffset="${offset}" />
+          </mask>
+        </defs>
+        <circle class="ring-track" cx="28" cy="28" r="${RING_RADIUS}" />
+        <circle class="ring-track-rim" cx="28" cy="28" r="${(RING_RADIUS + 2.4).toFixed(1)}" />
+        <circle class="ring-glow" cx="28" cy="28" r="${RING_RADIUS}"
+                stroke="url(#${gid})"
+                stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${offset}" />
+        <circle class="ring-arc" cx="28" cy="28" r="${RING_RADIUS}"
+                stroke="url(#${gid})"
+                stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${offset}" />
+        <g mask="url(#${mid})">
+          <g class="ring-flow-layer">
+            <rect width="56" height="56" fill="none" />
+            <circle cx="28" cy="28" r="${RING_RADIUS}" fill="none" stroke="url(#${wgid})" stroke-width="5.2"
+                    stroke-dasharray="30 38 18 49" stroke-linecap="round" opacity="0.72" />
+          </g>
+          <g class="ring-flow-counter">
+            <rect width="56" height="56" fill="none" />
+            <circle cx="28" cy="28" r="${RING_RADIUS}" fill="none" stroke="var(--fl-mid)" stroke-width="4.4"
+                    stroke-dasharray="22 46 14 53" stroke-linecap="round" opacity="0.45" />
+          </g>
+        </g>
+        <circle class="ring-sheen" cx="28" cy="28" r="${RING_RADIUS}"
+                stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${offset}" />
+      </svg>
+    `;
+  }
+
+  function syncQuotaCardHeight() {
+    if (state.mode === "expanded" && state.activeTab === "quota" && !state.isMorphing) {
+      syncWindowSizeAnchoredCenter();
+    }
+  }
+
+  function ensureQuotaDetailHoverBindings() {
+    if (quotaDetailHoverBound || !els.quotaDetailCard) return;
+    quotaDetailHoverBound = true;
+    els.quotaDetailCard.addEventListener("pointerenter", () => {
+      clearTimeout(quotaHoverTimer);
+    });
+    els.quotaDetailCard.addEventListener("pointerleave", () => {
+      clearTimeout(quotaHoverTimer);
+      quotaHoverTimer = setTimeout(() => {
+        if (!state.selectedQuotaId) setQuotaDetailAnimated(null);
+      }, 140);
+    });
+  }
+
+  function setQuotaDetailAnimated(item) {
+    const card = els.quotaDetailCard;
+    if (!card) return;
+    const show = Boolean(item);
+    const nextId = item ? String(item.id || item.name || "__item__") : "";
+    const wasVisible = !card.classList.contains("hidden");
+    const wasDesired = state.quotaDetailDesired;
+    if (!show && !wasVisible) {
+      state.quotaDetailDesired = false;
+      state.quotaDetailItemId = "";
+      return;
+    }
+    if (show && wasDesired && state.quotaDetailItemId === nextId) {
+      return;
+    }
+    state.quotaDetailDesired = show;
+    state.quotaDetailItemId = nextId;
+    if (state.mode !== "expanded" || state.activeTab !== "quota") {
+      renderQuotaDetail(item);
+      return;
+    }
+    animateCardPanelToggle(card, show, {
+      morphClass: "is-detail-morphing",
+      collapsedClass: "is-detail-collapsed",
+      heightVar: "--detail-h",
+      // Switching between two visible items only resizes the shell; show/hide animates the card.
+      panelAnim: !(show && wasVisible && wasDesired),
+      applyFinal: (s) => {
+        if (s) renderQuotaDetail(item);
+        else card.classList.add("hidden");
+      },
+      onSettled: (s) => {
+        if (!s) card.innerHTML = "";
+      },
+    });
+  }
+
+  function renderQuotaDetail(item) {
+    if (!els.quotaDetailCard) return;
+    state.quotaDetailDesired = Boolean(item);
+    state.quotaDetailItemId = item ? String(item.id || item.name || "__item__") : "";
+    if (!item) {
+      els.quotaDetailCard.classList.add("hidden");
+      els.quotaDetailCard.innerHTML = "";
+      return;
+    }
+    const name = escapeHtml(item.name || item.id || "Agent");
+    const plan = String(item.planName || "").trim();
+    const timeStr = formatQuotaTime(item.updatedAt);
+    const threshold = getQuotaLowThreshold(item.id);
+
+    let bodyHtml = "";
+    if (item.isValid === false) {
+      bodyHtml = `<div class="quota-detail-err">${escapeHtml(item.invalidMessage || "查询失败")}</div>`;
+    } else if (Array.isArray(item.groups) && item.groups.length > 0) {
+      bodyHtml = item.groups.map((group) => `
+        <div class="detail-group">
+          <h3 class="detail-group-title">${escapeHtml(group.name || plan || name)}</h3>
+          <div class="detail-rows">
+            ${(group.limits || []).map((lim) => {
+              const p = (typeof lim.percent === "number" && isFinite(lim.percent))
+                ? Math.max(0, Math.min(100, lim.percent))
+                : 0;
+              const rowLow = p <= threshold;
+              return `
+                <div class="detail-row${rowLow ? " is-low" : ""}">
+                  <div class="detail-meta">
+                    <span class="detail-label">${escapeHtml(lim.label || lim.window || "Limit")}</span>
+                    ${lim.resetText ? `<span class="detail-reset">${escapeHtml(lim.resetText)}</span>` : ""}
+                  </div>
+                  <span class="detail-pct">剩余 ${Math.round(p)}%</span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `).join("");
+    } else {
+      const rows = [];
+      if (typeof item.remaining === "number" && isFinite(item.remaining)) {
+        rows.push({
+          label: "剩余额度",
+          sub: "",
+          val: formatAmountCompact(item.remaining, item.unit),
+          low: isQuotaLow(item),
+        });
+      }
+      if (typeof item.used === "number" && isFinite(item.used)) {
+        rows.push({ label: "已用额度", sub: "", val: formatAmountCompact(item.used, item.unit), low: false });
+      }
+      if (typeof item.total === "number" && isFinite(item.total)) {
+        rows.push({ label: "总额度", sub: "", val: formatAmountCompact(item.total, item.unit), low: false });
+      }
+      if (rows.length === 0 && typeof item.percent === "number" && isFinite(item.percent)) {
+        rows.push({ label: "剩余比例", sub: "", val: `剩余 ${Math.round(item.percent)}%`, low: isQuotaLow(item) });
+      }
+      if (item.extra) {
+        rows.push({ label: "备注", sub: item.extra, val: "", low: false });
+      }
+      bodyHtml = `
+        <div class="detail-group">
+          <h3 class="detail-group-title">${escapeHtml(plan || name)}</h3>
+          <div class="detail-rows">
+            ${rows.map((r) => `
+              <div class="detail-row${r.low ? " is-low" : ""}">
+                <div class="detail-meta">
+                  <span class="detail-label">${escapeHtml(r.label)}</span>
+                  ${r.sub ? `<span class="detail-reset">${escapeHtml(r.sub)}</span>` : ""}
+                </div>
+                ${r.val ? `<span class="detail-pct">${escapeHtml(r.val)}</span>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    els.quotaDetailCard.innerHTML = `
+      <div class="quota-detail-head">
+        <span class="detail-kicker">用量 · ${name}</span>
+        ${timeStr ? `<span class="quota-detail-time">更新于 ${escapeHtml(timeStr)}</span>` : ""}
+      </div>
+      ${bodyHtml}
+    `;
+    els.quotaDetailCard.classList.remove("hidden");
+  }
+
+  function renderQuotaViews() {
+    ensureQuotaDetailHoverBindings();
+    const items = Array.isArray(state.quotas) ? state.quotas : [];
+    const hasLow = items.some((it) => isQuotaLow(it));
+
+    if (els.cardQuotaLowDot) els.cardQuotaLowDot.classList.toggle("hidden", !hasLow);
+    if (els.quotaSummaryText) {
+      els.quotaSummaryText.textContent = items.length > 0
+        ? `Agent 额度 · ${items.length} 项`
+        : "Agent 额度";
+    }
+
+    // Card quota grid
+    if (els.cardQuotaGrid && els.cardQuotaEmpty) {
+      els.cardQuotaGrid.classList.toggle("count-1", items.length === 1);
+      els.cardQuotaGrid.classList.toggle("count-2", items.length === 2);
+
+      if (items.length === 0) {
+        state.selectedQuotaId = null;
+        els.cardQuotaGrid.innerHTML = "";
+        els.cardQuotaGrid.classList.add("hidden");
+        els.cardQuotaEmpty.classList.remove("hidden");
+        renderQuotaDetail(null);
+      } else {
+        els.cardQuotaEmpty.classList.add("hidden");
+        els.cardQuotaGrid.classList.remove("hidden");
+        els.cardQuotaGrid.innerHTML = items.map((item, idx) => {
+          const primary = pickPrimaryLimit(item);
+          const displayPct = primary ? primary.limit.percent : item.percent;
+          const pct = (typeof displayPct === "number" && isFinite(displayPct)) ? Math.round(displayPct) : null;
+          const threshold = getQuotaLowThreshold(item.id);
+          const low = item.isValid === false || (pct !== null ? pct <= threshold : isQuotaLow(item));
+          const selected = state.selectedQuotaId && String(state.selectedQuotaId) === String(item.id);
+          const coreText = item.isValid === false ? "!" : (pct !== null ? `${pct}%` : "—");
+          const titleText = item.name || (primary && primary.groupName) || item.id || "Agent";
+          let valText = formatQuotaValue(item);
+          if (primary) {
+            const shortReset = String(primary.limit.resetText || "").replace(/^Resets in\s*/i, "");
+            valText = `${primary.limit.label || "5h limit"}${shortReset ? ` · ${shortReset}` : ""}`;
+          }
+          return `
+            <div class="mini-quota-tile ${low ? "is-low" : ""} ${selected ? "is-selected" : ""}" data-quota-id="${escapeHtml(item.id || String(idx))}">
+              <div class="ring-wrap sm ${low ? "is-low" : ""}">
+                <span class="ring-glass-base" aria-hidden="true"></span>
+                ${buildRingSvgHtml(pct, `card-ring-grad-${idx}`, low)}
+                <span class="ring-glint" aria-hidden="true"></span>
+                <div class="ring-core"><span>${escapeHtml(coreText)}</span></div>
+              </div>
+              <div class="mini-quota-name">${escapeHtml(titleText)}</div>
+              <div class="mini-quota-val">${escapeHtml(valText)}</div>
+            </div>
+          `;
+        }).join("");
+
+        els.cardQuotaGrid.querySelectorAll(".mini-quota-tile").forEach((tile) => {
+          const qid = tile.dataset.quotaId;
+          const item = items.find((x, i) => String(x.id || i) === String(qid));
+          if (!item) return;
+          tile.addEventListener("pointerenter", () => {
+            clearTimeout(quotaHoverTimer);
+            setQuotaDetailAnimated(item);
+          });
+          tile.addEventListener("pointerleave", () => {
+            clearTimeout(quotaHoverTimer);
+            quotaHoverTimer = setTimeout(() => {
+              if (!state.selectedQuotaId && !(els.quotaDetailCard && els.quotaDetailCard.matches(":hover"))) {
+                setQuotaDetailAnimated(null);
+              }
+            }, 140);
+          });
+          tile.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const isSame = state.selectedQuotaId && String(state.selectedQuotaId) === String(item.id);
+            state.selectedQuotaId = isSame ? null : item.id;
+            els.cardQuotaGrid.querySelectorAll(".mini-quota-tile").forEach((el) => {
+              el.classList.toggle("is-selected", !isSame && el === tile);
+            });
+            setQuotaDetailAnimated(isSame ? null : item);
+          });
+        });
+
+        const pinnedItem = state.selectedQuotaId
+          ? items.find((x) => String(x.id) === String(state.selectedQuotaId))
+          : null;
+        if (pinnedItem) {
+          renderQuotaDetail(pinnedItem);
+        } else {
+          state.selectedQuotaId = null;
+          renderQuotaDetail(null);
+        }
+      }
+    }
+
+    syncQuotaCardHeight();
+  }
+
+  function moveCardTabPill(immediate = false) {
+    const pill = els.cardTabPill;
+    const bar = els.cardTabBar;
+    if (!pill || !bar) return;
+    const activeBtn = bar.querySelector(`.card-tab-btn[data-tab="${state.activeTab}"]`);
+    if (!activeBtn || activeBtn.offsetWidth === 0) return;
+    if (immediate) pill.classList.add("is-instant");
+    pill.style.width = `${activeBtn.offsetWidth}px`;
+    pill.style.height = `${activeBtn.offsetHeight}px`;
+    pill.style.transform = `translate3d(${activeBtn.offsetLeft}px, ${activeBtn.offsetTop}px, 0)`;
+    if (immediate) {
+      void pill.offsetWidth;
+      pill.classList.remove("is-instant");
+    }
+  }
+
+  function applyQuotasUpdate(list) {
+    state.quotas = Array.isArray(list) ? list : [];
+    renderQuotaViews();
+  }
+
+  async function setActiveTab(tab) {
+    const nextTab = tab === "quota" ? "quota" : "music";
+    const prevTab = state.activeTab;
+    if (prevTab === nextTab) {
+      moveCardTabPill(false);
+      return;
+    }
+    state.activeTab = nextTab;
+
+    if (els.cardTabBar) {
+      els.cardTabBar.querySelectorAll(".card-tab-btn").forEach((btn) => {
+        const active = btn.dataset.tab === nextTab;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+    moveCardTabPill(false);
+
+    if (nextTab === "quota" && state.sourceOpen) {
+      state.sourceOpen = false;
+      els.sourcePopover.classList.add("hidden");
+    }
+
+    const incomingPane = nextTab === "quota" ? els.cardQuotaPane : els.cardMusicPane;
+    const slideClass = nextTab === "quota" ? "tab-pane-in-left" : "tab-pane-in-right";
+
+    if (state.mode !== "expanded" || reducedMotion.matches) {
+      if (els.cardMusicPane) els.cardMusicPane.classList.toggle("hidden", nextTab !== "music");
+      if (els.cardQuotaPane) els.cardQuotaPane.classList.toggle("hidden", nextTab !== "quota");
+      if (nextTab === "quota") renderQuotaViews();
+      if (state.mode === "expanded") syncWindowSizeAnchoredCenter();
+      return;
+    }
+
+    // 1. Capture current shell geometry BEFORE toggling tab panes
+    const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
+    const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
+    const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
+    const curLeft = parseFloat(getComputedStyle(els.shell).left) || 0;
+    const curTop = parseFloat(getComputedStyle(els.shell).top) || 0;
+    const fromCx = state.winRect.x + state.winRect.w / 2 + curLeft;
+    const fromWinW = Math.round(fromShellW + PAD * 2);
+    const fromWinH = Math.round(fromShellH + PAD * 2);
+    const fromWinRect = {
+      x: Math.round(fromCx - fromWinW / 2),
+      y: Math.round(state.winRect.y + curTop),
+      w: fromWinW,
+      h: fromWinH,
+    };
+
+    const token = ++state.morphToken;
+    if (state.morphSettleTimer !== null) {
+      clearTimeout(state.morphSettleTimer);
+      state.morphSettleTimer = null;
+    }
+    clearViewMorphClasses();
+
+    // 2. Toggle pane visibility & measure target card height
+    els.shell.classList.add("is-morph-init");
+    els.shell.classList.remove("is-morphing");
+    els.shell.style.height = "";
+    els.shell.style.left = "";
+    els.shell.style.top = "";
+    els.shell.style.width = `${SIZES.cardBase.w}px`;
+    if (els.cardMusicPane) els.cardMusicPane.classList.toggle("hidden", nextTab !== "music");
+    if (els.cardQuotaPane) els.cardQuotaPane.classList.toggle("hidden", nextTab !== "quota");
+    if (nextTab === "quota") renderQuotaViews();
+    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode("expanded", fromWinRect);
+
+    // 3. Union envelope + initial clip rect
+    const envLeft = Math.min(fromWinRect.x, toWinRect.x);
+    const envTop = Math.min(fromWinRect.y, toWinRect.y);
+    const envRight = Math.max(fromWinRect.x + fromWinRect.w, toWinRect.x + toWinRect.w);
+    const envBottom = Math.max(fromWinRect.y + fromWinRect.h, toWinRect.y + toWinRect.h);
+    const envWinRect = {
+      x: Math.round(envLeft),
+      y: Math.round(envTop),
+      w: Math.round(envRight - envLeft),
+      h: Math.round(envBottom - envTop),
+    };
+    const envCx = envWinRect.x + envWinRect.w / 2;
+    const fromLeft = (fromWinRect.x + fromWinRect.w / 2) - envCx;
+    const fromTop = fromWinRect.y - envWinRect.y;
+    const toLeft = (toWinRect.x + toWinRect.w / 2) - envCx;
+    const toTop = toWinRect.y - envWinRect.y;
+    const initClip = [(fromWinRect.x - envWinRect.x) + PAD, (fromWinRect.y - envWinRect.y) + PAD, fromShellW, fromShellH];
+
+    els.shell.style.width = `${fromShellW}px`;
+    els.shell.style.height = `${fromShellH}px`;
+    els.shell.style.borderRadius = `${fromRadius}px`;
+    els.shell.style.left = `${fromLeft}px`;
+    els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
+    if (token !== state.morphToken) return;
+    state.morphResizing = false;
+    liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+    // 4. Animate shell morph + incoming pane slide
+    void els.shell.offsetWidth;
+    els.shell.classList.remove("is-morph-init");
+    els.shell.classList.add("is-morphing");
+    if (incomingPane) incomingPane.classList.add(slideClass);
+
+    liquid.invalidate(MORPH_DURATION_MS + 40);
+    syncBackgroundLayers();
+
+    requestAnimationFrame(() => {
+      if (token !== state.morphToken) return;
+      els.shell.style.width = `${toShellW}px`;
+      els.shell.style.height = `${toShellH}px`;
+      els.shell.style.borderRadius = `${toR}px`;
+      els.shell.style.left = `${toLeft}px`;
+      els.shell.style.top = `${toTop}px`;
+    });
+
+    // 5. Settle native window back to tight bounds
+    state.morphSettleTimer = setTimeout(async () => {
+      if (token !== state.morphToken) return;
+      state.morphSettleTimer = null;
+      state.morphResizing = true;
+      if (toLeft !== 0 || toTop !== 0) {
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        els.shell.style.left = "";
+        els.shell.style.top = "";
+      }
+      state.winRect = { ...toWinRect };
+      await queueWindowBounds(toWinRect, toR);
+      if (token !== state.morphToken) return;
+      state.morphResizing = false;
+      state.isMorphing = false;
+      els.shell.classList.add("is-morph-init");
+      els.shell.classList.remove("is-morphing");
+      clearViewMorphClasses();
+      clearMorphInlineStyles();
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+      requestAnimationFrame(() => {
+        if (token !== state.morphToken) return;
+        els.shell.classList.remove("is-morph-init");
+        liquid.resize();
+        layoutBgImage();
+        moveCardTabPill(true);
+      });
+    }, MORPH_DURATION_MS + 40);
+  }
+
+  if (els.cardTabBar) {
+    els.cardTabBar.querySelectorAll(".card-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setActiveTab(btn.dataset.tab);
+      });
+    });
+  }
+  if (els.quotaRefreshBtn) {
+    els.quotaRefreshBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (state.quotaRefreshing) return;
+      const a = api();
+      if (!a || !a.refresh_quotas) {
+        showToast("请在桌面客户端中刷新额度");
+        return;
+      }
+      state.quotaRefreshing = true;
+      els.quotaRefreshBtn.classList.add("is-spinning");
+      try {
+        const list = await a.refresh_quotas();
+        if (Array.isArray(list)) applyQuotasUpdate(list);
+        showToast("额度已刷新");
+      } catch (_) {
+        showToast("额度刷新失败");
+      } finally {
+        state.quotaRefreshing = false;
+        els.quotaRefreshBtn.classList.remove("is-spinning");
+      }
+    });
+  }
+  if (els.quotaOpenSettingsBtn) {
+    els.quotaOpenSettingsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const a = api();
+      if (a && a.open_settings_window) {
+        a.open_settings_window().catch(() => {});
+      } else {
+        showToast("请在桌面客户端中打开独立设置窗口");
+      }
+    });
+  }
 
   // Control actions
   async function handlePlayPause(e) {
@@ -1893,6 +2554,12 @@
     reducedMotion.addEventListener("change", () => applyReducedMotionUI());
   }
 
+  window.__onQuotasUpdate = (list) => applyQuotasUpdate(list);
+  window.__onQuotaBusy = (ev) => {
+    const busy = Boolean(ev && ev.busy);
+    state.quotaRefreshing = busy;
+    if (els.quotaRefreshBtn) els.quotaRefreshBtn.classList.toggle("is-spinning", busy);
+  };
   window.__onSystemTheme = (theme) => applyTheme(theme);
   window.__onTrayCommand = (cmd) => {
     if (cmd === "mode_pill") setMode("pill");
@@ -1949,8 +2616,11 @@
       state.config = { ...state.config, ...cfg };
       applyConfigToUI();
     },
+    updateQuotas: (list) => applyQuotasUpdate(list),
+    setActiveTab: (tab) => setActiveTab(tab),
     getState: () => ({
       mode: state.mode,
+      activeTab: state.activeTab,
       gameMode: { ...state.gameMode },
       reducedMotion: isReducedMotionActive(),
       bgImageMode: state.config.bgImageMode,
@@ -1979,9 +2649,21 @@
         if (p.media) applyMediaState(p.media);
         if (p.lyrics) applyLyricsUpdate(p.lyrics);
         if (p.gameModeStatus) state.bootstrapGameMode = p.gameModeStatus;
+        if (Array.isArray(p.quotas)) applyQuotasUpdate(p.quotas);
+        if (
+          (!Array.isArray(p.quotas) || p.quotas.length === 0) &&
+          Array.isArray(state.config.quotas) &&
+          state.config.quotas.some((q) => q && q.enabled !== false) &&
+          a.refresh_quotas
+        ) {
+          a.refresh_quotas().then((list) => {
+            if (Array.isArray(list)) applyQuotasUpdate(list);
+          }).catch(() => {});
+        }
       } catch (e) {}
     } else {
       applyConfigToUI();
+      renderQuotaViews();
     }
     if (state.bootstrapGameMode && state.bootstrapGameMode.active) {
       applyGameModeState({ ...state.bootstrapGameMode });
