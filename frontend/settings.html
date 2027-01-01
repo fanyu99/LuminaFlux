@@ -5,6 +5,53 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>LuminaFlux 设置</title>
   <link rel="icon" type="image/webp" href="../assets/luminaflux.webp" />
+  <script>
+    (function () {
+      var root = document.documentElement;
+      root.classList.add("is-hydrating", "no-transitions");
+      try {
+        var params = new URLSearchParams(window.location.search || "");
+        if (window.pywebview || (window.chrome && window.chrome.webview) || params.get("host") === "desktop") {
+          root.dataset.host = "desktop";
+        }
+      } catch (e) {}
+      var applied = false;
+      try {
+        var raw = localStorage.getItem("luminaflux.activeVisualState");
+        if (raw) {
+          var snap = JSON.parse(raw);
+          if (snap && snap.palette && typeof snap.isDark === "boolean") {
+            var p = snap.palette;
+            var okVec = function (v) { return Array.isArray(v) && v.length >= 3; };
+            if (okVec(p.base) && okVec(p.primary) && okVec(p.secondary) && okVec(p.accent)) {
+              var toTriplet = function (c) {
+                return Math.round(Math.min(1, Math.max(0, Number(c[0]) || 0)) * 255) + ", " +
+                  Math.round(Math.min(1, Math.max(0, Number(c[1]) || 0)) * 255) + ", " +
+                  Math.round(Math.min(1, Math.max(0, Number(c[2]) || 0)) * 255);
+              };
+              var toCss = function (c) { return "rgb(" + toTriplet(c) + ")"; };
+              root.dataset.theme = snap.isDark ? "dark" : "light";
+              root.style.setProperty("--base", toCss(p.base));
+              root.style.setProperty("--primary", toCss(p.primary));
+              root.style.setProperty("--secondary", toCss(p.secondary));
+              root.style.setProperty("--accent", toCss(p.accent));
+              root.style.setProperty("--theme-base-rgb", toTriplet(p.base));
+              root.style.setProperty("--glass-tint-rgb", snap.isDark ? toTriplet(p.base) : "255, 255, 255");
+              root.style.setProperty("--accent-1-rgb", toTriplet(p.primary));
+              root.style.setProperty("--accent-2-rgb", toTriplet(p.secondary));
+              root.style.setProperty("--accent-3-rgb", toTriplet(p.accent));
+              applied = true;
+            }
+          }
+        }
+      } catch (e) {}
+      if (!applied) {
+        try {
+          root.dataset.theme = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        } catch (e) {}
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="settings.css" />
 </head>
 <body>
@@ -34,7 +81,7 @@
       </header>
 
       <div id="workspace" class="workspace">
-        <!-- Left Navigation (2 active groups; ready for future tabs) -->
+        <!-- Left Navigation -->
         <aside id="sidebarNav" class="sidebar" aria-label="设置分组">
           <nav class="nav-list" id="navList" role="tablist" aria-orientation="vertical">
             <div class="nav-liquid-pill" id="navLiquidPill" aria-hidden="true"></div>
@@ -44,6 +91,12 @@
                 <path d="M12 3a9 9 0 0 0 0 18c1.5 0 2.5-1 2.5-2.5 0-.8-.3-1.4-.7-1.9-.4-.5-.2-1.1.4-1.3h1.8A5 5 0 0 0 21 10a7 7 0 0 0-9-7Z" />
               </svg>
               <span>外观</span>
+            </button>
+            <button class="nav-btn" type="button" role="tab" data-tab="notifications" aria-selected="false" aria-controls="panel-notifications">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+              </svg>
+              <span>通知</span>
             </button>
             <button class="nav-btn" type="button" role="tab" data-tab="gamemode" aria-selected="false" aria-controls="panel-gamemode">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -96,7 +149,10 @@
                   <div id="miniViewPill" class="mini-pill" hidden>
                     <div class="cover-wrap layer-z42" style="border-radius:50%">
                       <div class="cover-aura" aria-hidden="true"></div>
-                      <img class="mini-cover" data-demo-cover alt="专辑封面" />
+                      <img class="mini-cover" data-preview-cover alt="专辑封面" hidden />
+                      <div class="mini-cover-fallback" data-preview-cover-fallback aria-hidden="true">
+                        <svg viewBox="0 0 24 24" class="mini-icon"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                      </div>
                     </div>
                     <div class="mini-text-bed layer-z18">
                       <strong id="miniSongTitle">极光漫游</strong>
@@ -135,7 +191,10 @@
                     <div class="mini-track-row layer-z42">
                       <div class="mini-card-cover-wrap">
                         <div class="cover-aura" aria-hidden="true"></div>
-                        <img class="mini-cover" data-demo-cover alt="专辑封面" />
+                        <img class="mini-cover" data-preview-cover alt="专辑封面" hidden />
+                        <div class="mini-cover-fallback" data-preview-cover-fallback aria-hidden="true">
+                          <svg viewBox="0 0 24 24" class="mini-icon"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                        </div>
                       </div>
                       <div class="mini-track-meta">
                         <strong id="miniCardTitle" class="mini-card-title">极光漫游</strong>
@@ -176,7 +235,10 @@
                   </div>
 
                   <div id="miniViewOrb" class="mini-orb" hidden>
-                    <img class="mini-cover" data-demo-cover alt="专辑封面" />
+                    <img class="mini-cover" data-preview-cover alt="专辑封面" hidden />
+                    <div class="mini-cover-fallback" data-preview-cover-fallback aria-hidden="true">
+                      <svg viewBox="0 0 24 24" class="mini-icon sm"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    </div>
                     <span class="orb-wave" aria-hidden="true"><i></i><i></i><i></i></span>
                   </div>
                 </div>
@@ -211,10 +273,6 @@
                     </select>
                   </div>
                 </div>
-              </div>
-              <div class="form-row">
-                <span style="font-size:12px;color:var(--subtle)">封面样本</span>
-                <div class="cover-samples" id="coverSamples"></div>
               </div>
             </div>
 
@@ -311,6 +369,57 @@
                     <input id="chkFloat" type="checkbox" role="switch" />
                     <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
                   </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section id="panel-notifications" class="tab-panel" role="tabpanel" aria-label="通知" hidden>
+            <div class="section-head">
+              <h2>通知</h2>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title">
+                <h3>当前状态</h3>
+                <span id="notificationStatusBadge" class="status-badge" role="status">正在检查</span>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="chkNotifications">
+                  <strong>通知胶囊</strong>
+                </label>
+                <label class="mood">
+                  <input id="chkNotifications" type="checkbox" role="switch" />
+                  <span class="mood-track" aria-hidden="true"><span class="mood-thumb"><i></i></span></span>
+                </label>
+              </div>
+              <div class="proc-group">
+                <div id="notificationStatusHint" class="form-hint" aria-live="polite"></div>
+                <div class="notification-actions">
+                  <button id="refreshNotificationStatus" class="chip sm" type="button">重新检查</button>
+                  <button id="openNotificationWindowsSettings" class="chip sm" type="button">Windows 通知设置</button>
+                  <button id="openNotificationAccessSettings" class="chip sm" type="button" hidden>通知访问权限</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-title"><h3>通知应用白名单</h3></div>
+              <div class="proc-group">
+                <div id="notificationAppList" class="notification-app-list"></div>
+              </div>
+              <div class="proc-group">
+                <label class="form-label" for="notificationAppPreset"><strong>从应用列表添加</strong></label>
+                <div class="proc-input-row">
+                  <select id="notificationAppPreset" class="text-input"></select>
+                  <button id="addNotificationPreset" class="btn sm" type="button">添加</button>
+                </div>
+              </div>
+              <div class="proc-group">
+                <label class="form-label" for="notificationAppInput"><strong>手动添加应用</strong></label>
+                <div class="proc-input-row">
+                  <input id="notificationAppInput" class="text-input" type="text" maxlength="260" placeholder="Windows 应用标识或 .exe 名称" />
+                  <button id="addNotificationApp" class="btn sm" type="button">添加</button>
                 </div>
               </div>
             </div>

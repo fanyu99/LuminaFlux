@@ -4,18 +4,22 @@ from __future__ import annotations
 import base64
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
+import ntpath
 import os
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Callable
 
-from backend.composition_backdrop import CompositionBackdrop, blur_strength_to_sigma
+from backend.composition_backdrop import CompositionBackdrop, _GUID, _release, _vcall, blur_strength_to_sigma
 from backend.smtc_service import friendly_app_name
 
 _IS_WIN11 = sys.platform == "win32" and sys.getwindowsversion().build >= 22000
 
 user32 = ctypes.windll.user32
+_notification_user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.windll.kernel32
 dwmapi = ctypes.windll.dwmapi
 gdi32 = ctypes.windll.gdi32
@@ -30,6 +34,14 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.restype = wintypes.BOOL
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetWindowTextLengthW.restype = ctypes.c_int
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+user32.IsWindowEnabled.restype = wintypes.BOOL
+_notification_user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+_notification_user32.ShowWindowAsync.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -42,6 +54,41 @@ kernel32.GetApplicationUserModelId.argtypes = [
     wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR,
 ]
 kernel32.GetApplicationUserModelId.restype = ctypes.c_long
+
+
+class _WindowPlacement(ctypes.Structure):
+    _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("show_cmd", wintypes.UINT),
+                ("min_position", wintypes.POINT), ("max_position", wintypes.POINT), ("normal", wintypes.RECT)]
+
+
+class _PropertyKey(ctypes.Structure):
+    _fields_ = [("format_id", _GUID), ("property_id", wintypes.DWORD)]
+
+
+class _PropVariant(ctypes.Structure):
+    _fields_ = [("value_type", wintypes.WORD), ("reserved", wintypes.WORD * 3),
+                ("text", ctypes.c_void_p), ("padding", ctypes.c_void_p)]
+
+
+class _FlashInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.UINT), ("hwnd", wintypes.HWND),
+                ("flags", wintypes.DWORD), ("count", wintypes.UINT), ("timeout", wintypes.DWORD)]
+
+
+_IID_PROPERTY_STORE = _GUID.from_str("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")
+_APP_USER_MODEL_ID = _PropertyKey(_GUID.from_str("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5)
+_QQ_EXECUTABLES = frozenset({"qq.exe", "qqnt.exe"})
+_OLE32 = ctypes.windll.ole32
+_OLE32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+_OLE32.CoInitializeEx.restype = ctypes.c_long
+_OLE32.PropVariantClear.argtypes = [ctypes.POINTER(_PropVariant)]
+_OLE32.PropVariantClear.restype = ctypes.c_long
+shell32.SHGetPropertyStoreForWindow.argtypes = [wintypes.HWND, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+user32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WindowPlacement)]
+user32.GetWindowPlacement.restype = wintypes.BOOL
+user32.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
+user32.FlashWindowEx.restype = wintypes.BOOL
 
 class _MONITORINFO(ctypes.Structure):
     _fields_ = [
@@ -157,12 +204,16 @@ WM_DWMNCRENDERINGCHANGED = 0x031F
 WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320
 WM_TASKBAR_CREATED = int(user32.RegisterWindowMessageW("TaskbarCreated") or 0)
 
+GWL_STYLE = -16
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
+WS_CHILD = 0x40000000
+GW_OWNER = 4
+DWMWA_CLOAKED = 14
 LWA_ALPHA = 0x00000002
 
 SPI_GETWORKAREA = 0x0030
@@ -1181,44 +1232,161 @@ def _process_application_id(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
-def _find_notification_window(app_id: str, exe_names: tuple[str, ...]) -> tuple[int, int]:
+def _window_application_id(hwnd: int) -> str:
+    store = ctypes.c_void_p()
+    if shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(_IID_PROPERTY_STORE), ctypes.byref(store)) < 0:
+        return ""
+    value = _PropVariant()
+    try:
+        result = _vcall(store, 5, ctypes.c_long, [ctypes.POINTER(_PropertyKey), ctypes.POINTER(_PropVariant)],
+                        ctypes.byref(_APP_USER_MODEL_ID), ctypes.byref(value))
+        return ctypes.wstring_at(value.text).casefold() if result >= 0 and value.value_type == 31 and value.text else ""
+    finally:
+        _OLE32.PropVariantClear(ctypes.byref(value))
+        _release(store)
+
+
+@dataclass(frozen=True)
+class _NotificationWindow:
+    hwnd: int
+    pid: int
+    exact_id: bool
+    visible: bool
+    area: int
+
+
+def _notification_area(hwnd: int) -> int:
+    placement = _WindowPlacement()
+    placement.length = ctypes.sizeof(placement)
+    if not user32.GetWindowPlacement(hwnd, ctypes.byref(placement)):
+        return 0
+    rect = placement.normal
+    # The minimized rectangle is the taskbar tile. Use the restore dimensions.
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    return width * height if width >= 120 and height >= 80 else 0
+
+
+def _notification_window_candidates(app_id: str, exe_names: tuple[str, ...]) -> tuple[list[_NotificationWindow], set[int]]:
     target_id = app_id.casefold()
-    exe_pids = set(_find_pids_by_exe_names(set(exe_names))) if exe_names else set()
-    matches: list[tuple[tuple[bool, bool, int], int, int]] = []
+    names = set(exe_names)
+    basename = ntpath.basename(target_id)
+    if basename.endswith(".exe"):
+        names.add(basename)
+    if target_id == "electron.app.antigravity":
+        names.add("antigravity.exe")
+    exe_pids = set(_find_pids_by_exe_names(names)) if names else set()
+    is_qq = bool(_QQ_EXECUTABLES.intersection(names))
+    tray_pids: set[int] = set()
+    matches: list[_NotificationWindow] = []
     process_ids: dict[int, str] = {}
 
     @_ENUM_WINDOWS_PROC
     def collect(hwnd: int, _lparam: int) -> bool:
-        if user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
-            return True
-        if not user32.GetWindowTextLengthW(hwnd):
-            return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not pid.value or pid.value == os.getpid():
             return True
+        cls = ctypes.create_unicode_buffer(96)
+        user32.GetClassNameW(hwnd, cls, len(cls))
+        if is_qq and pid.value in exe_pids and cls.value == "Electron_NotifyIconHostWindow":
+            tray_pids.add(pid.value)
+        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if (user32.GetWindow(hwnd, GW_OWNER) or not user32.IsWindowEnabled(hwnd)
+                or ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+                or user32.GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD):
+            return True
+        if is_qq and cls.value not in ("Chrome_WidgetWin_1", "TXGuiFoundation"):
+            return True
+        area = _notification_area(hwnd)
+        if not area:
+            return True
+        cloaked = wintypes.DWORD()
+        dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+        if cloaked.value:
+            return True
+        window_id = _window_application_id(hwnd)
         if pid.value not in process_ids:
             process_ids[pid.value] = _process_application_id(pid.value)
-        exact = process_ids[pid.value] == target_id
-        if exact or pid.value in exe_pids:
-            _, _, width, height = get_window_rect(hwnd)
-            visible = bool(user32.IsWindowVisible(hwnd))
-            matches.append(((exact, visible, width * height), int(hwnd), pid.value))
+        exact = (window_id or process_ids[pid.value]) == target_id
+        registered_path = target_id if ntpath.isabs(target_id) else ""
+        if not exact:
+            if pid.value not in exe_pids or window_id:
+                return True
+            if registered_path and ntpath.normcase(_get_exe_path(pid.value) or "") != ntpath.normcase(registered_path):
+                return True
+        matches.append(_NotificationWindow(int(hwnd), pid.value, exact, bool(user32.IsWindowVisible(hwnd)), area))
         return True
 
-    user32.EnumWindows(collect, 0)
-    if matches:
-        _, hwnd, pid = max(matches)
-        return hwnd, pid
-    return 0, next(iter(exe_pids), 0)
+    com_result = _OLE32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+    try:
+        user32.EnumWindows(collect, 0)
+    finally:
+        if com_result >= 0:
+            _OLE32.CoUninitialize()
+    if is_qq and tray_pids:
+        # A separate QQ login/helper process can also own a visible Electron frame.
+        matches = [item for item in matches if item.exact_id or item.pid in tray_pids]
+    return matches, exe_pids
 
 
-def activate_notification_window(app_id: str, exe_names: tuple[str, ...]) -> bool:
-    hwnd, _ = _find_notification_window(app_id, exe_names)
-    if not hwnd:
-        return False
-    user32.ShowWindow(hwnd, SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW)
-    return bool(user32.SetForegroundWindow(hwnd) or user32.GetForegroundWindow() == hwnd)
+def _pick_notification_window(matches: list[_NotificationWindow], *, qq: bool = False) -> _NotificationWindow | None:
+    if any(item.exact_id for item in matches):
+        matches = [item for item in matches if item.exact_id]
+    if qq and len(matches) > 1:
+        # QQ NT can create unowned chat/helper frames. Only restore an unambiguous primary frame.
+        main, secondary, *_ = sorted(matches, key=lambda item: item.area, reverse=True)
+        return main if main.pid == secondary.pid and main.area >= secondary.area * 2 else None
+    if any(item.visible for item in matches):
+        # EnumWindows lists top-level windows in Z order. Avoid activating an owned dialog.
+        return next(item for item in matches if item.visible)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _find_notification_window(app_id: str, exe_names: tuple[str, ...]) -> tuple[int, int]:
+    matches, pids = _notification_window_candidates(app_id, exe_names)
+    target = _pick_notification_window(matches, qq=bool(_QQ_EXECUTABLES.intersection(exe_names)))
+    return (target.hwnd, target.pid) if target else (0, next(iter(sorted(pids)), 0))
+
+
+def activate_notification_window(app_id: str, exe_names: tuple[str, ...]) -> str:
+    """Return an empty string on verified foreground success, or an actionable error code."""
+    matches, pids = _notification_window_candidates(app_id, exe_names)
+    target = _pick_notification_window(matches, qq=bool(_QQ_EXECUTABLES.intersection(exe_names)))
+    if target is None:
+        if matches:
+            return "window_ambiguous"
+        return "window_not_found" if pids else "app_not_running"
+
+    hwnd = target.hwnd
+    deadline = time.monotonic() + 0.7
+    if user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd):
+        command = SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW
+        ctypes.set_last_error(0)
+        if not _notification_user32.ShowWindowAsync(hwnd, command) and ctypes.get_last_error() == 5:
+            return "access_denied"
+    attempted = False
+    while True:
+        pid = wintypes.DWORD()
+        if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or pid.value != target.pid:
+            return "window_not_found"
+        ready = user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd)
+        if ready:
+            if user32.GetForegroundWindow() == hwnd:
+                return ""
+            if not attempted:
+                user32.SetForegroundWindow(hwnd)
+                attempted = True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.025)
+    if not ready:
+        return "restore_failed"
+    # Windows can refuse foreground transfer. Request attention without overriding the lock.
+    flash = _FlashInfo(ctypes.sizeof(_FlashInfo), hwnd, 2, 3, 0)  # FLASHW_TRAY
+    user32.FlashWindowEx(ctypes.byref(flash))
+    return "foreground_denied"
 
 
 def get_notification_exe_icon(app_id: str, exe_names: tuple[str, ...]) -> str:

@@ -2,23 +2,31 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import ntpath
+import os
 import re
 import threading
 from typing import Any, Callable
+import winreg
 
 from backend.config import normalize_notification_config
 from backend.window_control import activate_notification_window, get_notification_exe_icon
 
 
 _LOG = logging.getLogger(__name__)
-_POLL_INTERVAL = 2.0
+_NOTIFICATION_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"
+_PUSH_CHANNEL = "Microsoft-Windows-PushNotification-Platform/Operational"
+_TOAST_ARRIVAL_QUERY = "*[System[(EventID=3052 or EventID=3153)]]"
+_WINDOWS_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
+_IDENTITY_TIME_WINDOW = timedelta(seconds=2)
 _PRESETS = {
-    "QQ": ({"qq", "tencent.qq", "qq.exe"}, ("qq.exe",)),
+    "QQ": ({"qq", "qqnt", "tencent.qq", "tencent.qqnt", "qq.exe", "qqnt.exe"}, ("qq.exe", "qqnt.exe")),
     "WeChat": ({"wechat", "微信", "weixin", "腾讯微信", "tencent.wechat", "wechatapp", "wechat.exe", "weixin.exe"},
                ("wechat.exe", "weixin.exe")),
     "DingTalk": ({"dingtalk", "钉钉", "alibaba.dingtalk", "dingtalk.exe"}, ("dingtalk.exe",)),
@@ -26,6 +34,220 @@ _PRESETS = {
                ("feishu.exe", "lark.exe")),
     "Telegram": ({"telegram", "telegram desktop", "telegram.desktop", "telegram.exe", "纸飞机"}, ("telegram.exe",)),
 }
+_PRESET_NAMES = {"QQ": "QQ", "WeChat": "微信", "DingTalk": "钉钉", "Feishu": "飞书", "Telegram": "Telegram"}
+
+_KERNEL = ctypes.WinDLL("kernel32", use_last_error=True)
+_ADVAPI = ctypes.WinDLL("advapi32", use_last_error=True)
+_EVT = ctypes.WinDLL("wevtapi", use_last_error=True)
+_KERNEL.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+_KERNEL.CreateEventW.restype = wintypes.HANDLE
+for _event_fn in (_KERNEL.CloseHandle, _KERNEL.SetEvent, _KERNEL.ResetEvent):
+    _event_fn.argtypes = [wintypes.HANDLE]
+    _event_fn.restype = wintypes.BOOL
+_KERNEL.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD]
+_KERNEL.WaitForMultipleObjects.restype = wintypes.DWORD
+_ADVAPI.RegNotifyChangeKeyValue.argtypes = [wintypes.HKEY, wintypes.BOOL, wintypes.DWORD, wintypes.HANDLE, wintypes.BOOL]
+_ADVAPI.RegNotifyChangeKeyValue.restype = wintypes.LONG
+_KERNEL.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+_KERNEL.ProcessIdToSessionId.restype = wintypes.BOOL
+_EVT.EvtSubscribe.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                             wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD]
+_EVT.EvtSubscribe.restype = wintypes.HANDLE
+_EVT.EvtCreateRenderContext.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.LPCWSTR), wintypes.DWORD]
+_EVT.EvtCreateRenderContext.restype = wintypes.HANDLE
+_EVT.EvtNext.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+                        wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+_EVT.EvtNext.restype = wintypes.BOOL
+_EVT.EvtRender.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                          ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD)]
+_EVT.EvtRender.restype = wintypes.BOOL
+_EVT.EvtClose.argtypes = [wintypes.HANDLE]
+_EVT.EvtClose.restype = wintypes.BOOL
+
+
+class _EventValue(ctypes.Union):
+    _fields_ = [("text", wintypes.LPCWSTR), ("signed", ctypes.c_int32),
+                ("unsigned", ctypes.c_uint32), ("file_time", ctypes.c_uint64)]
+
+
+class _EventVariant(ctypes.Structure):
+    _fields_ = [("value", _EventValue), ("count", wintypes.DWORD), ("type_code", wintypes.DWORD)]
+
+
+@dataclass(frozen=True)
+class _ToastIdentity:
+    notification_id: int
+    app_id: str
+    delivered_at: datetime
+
+
+class _PushNotificationLog:
+    """Receive delivery events and project only their application identity fields."""
+
+    def __init__(self, signal: int) -> None:
+        self._signal = signal
+        session = wintypes.DWORD()
+        if not _KERNEL.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._session = session.value
+        paths = (wintypes.LPCWSTR * 4)(
+            "Event/EventData/Data[@Name='TrackingId']",
+            "Event/EventData/Data[@Name='AppUserModelId']",
+            "Event/EventData/Data[@Name='SessionId']",
+            "Event/System/TimeCreated/@SystemTime",
+        )
+        self._context = _EVT.EvtCreateRenderContext(len(paths), paths, 0)  # EvtRenderContextValues
+        if not self._context:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._subscription = _EVT.EvtSubscribe(None, signal, _PUSH_CHANNEL, _TOAST_ARRIVAL_QUERY,
+                                               None, None, None, 1)  # EvtSubscribeToFutureEvents
+        if not self._subscription:
+            error = ctypes.get_last_error()
+            _EVT.EvtClose(self._context)
+            raise ctypes.WinError(error)
+
+    def _identity(self, event: int) -> _ToastIdentity | None:
+        buffer = ctypes.create_string_buffer(4096)
+        used = wintypes.DWORD()
+        count = wintypes.DWORD()
+        # EvtRenderEventValues projects the four paths without rendering the event message or XML.
+        if not _EVT.EvtRender(self._context, event, 0, len(buffer), buffer, ctypes.byref(used), ctypes.byref(count)):
+            return None
+        if count.value != 4:
+            return None
+        tracking, app, session, created = (_EventVariant * 4).from_buffer(buffer)
+        if (tracking.type_code, app.type_code, session.type_code, created.type_code) != (7, 1, 8, 17):
+            return None
+        if session.value.unsigned != self._session or not app.value.text:
+            return None
+        return _ToastIdentity(tracking.value.unsigned, app.value.text,
+                              _WINDOWS_EPOCH + timedelta(microseconds=created.value.file_time // 10))
+
+    def drain(self) -> list[_ToastIdentity]:
+        _KERNEL.ResetEvent(self._signal)
+        identities = []
+        handles = (wintypes.HANDLE * 16)()
+        count = wintypes.DWORD()
+        for _ in range(4):
+            if not _EVT.EvtNext(self._subscription, len(handles), handles, 0, 0, ctypes.byref(count)):
+                error = ctypes.get_last_error()
+                if error in (259, 1460):  # ERROR_NO_MORE_ITEMS / ERROR_TIMEOUT
+                    return identities
+                raise ctypes.WinError(error)
+            batch = handles[:count.value]
+            if not batch:
+                return identities
+            try:
+                for handle in batch:
+                    identity = self._identity(handle)
+                    if identity is not None:
+                        identities.append(identity)
+            finally:
+                for handle in batch:
+                    _EVT.EvtClose(handle)
+        _KERNEL.SetEvent(self._signal)
+        return identities
+
+    def close(self) -> None:
+        _EVT.EvtClose(self._subscription)
+        _EVT.EvtClose(self._context)
+
+
+class _NotificationObserver:
+    """Wait for Windows change signals or application lifecycle changes on the listener thread."""
+
+    def __init__(self) -> None:
+        self._handle_lock = threading.Lock()
+        self._control = _KERNEL.CreateEventW(None, False, False, None)
+        if not self._control:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._changed = _KERNEL.CreateEventW(None, True, False, None)
+        if not self._changed:
+            error = ctypes.get_last_error()
+            _KERNEL.CloseHandle(self._control)
+            raise ctypes.WinError(error)
+        self._listener: Any = None
+        self._token: Any = None
+        self._key: Any = None
+        self._log: _PushNotificationLog | None = None
+
+    def subscribe(self, listener: Any) -> str:
+        try:
+            self._token = listener.add_notification_changed(self._on_winrt_change)
+        except OSError as exc:
+            _LOG.debug("WinRT notification event unavailable: %s", exc)
+            try:
+                self._log = _PushNotificationLog(self._changed)
+                return "eventlog"
+            except OSError as error:
+                _LOG.debug("Push notification log unavailable: %s", error)
+                return self.subscribe_registry()
+        self._listener = listener
+        return "winrt"
+
+    def subscribe_registry(self) -> str:
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+        _KERNEL.ResetEvent(self._changed)
+        # The desktop broker updates this subtree when it accepts a Toast.
+        self._key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _NOTIFICATION_SETTINGS, access=winreg.KEY_NOTIFY)
+        self.rearm()
+        return "registry"
+
+    def read_changes(self) -> list[_ToastIdentity]:
+        return self._log.drain() if self._log is not None else []
+
+    def _on_winrt_change(self, _sender: Any, _args: Any) -> None:
+        with self._handle_lock:
+            if self._changed:
+                _KERNEL.SetEvent(self._changed)
+
+    def rearm(self) -> None:
+        if self._log is None:
+            _KERNEL.ResetEvent(self._changed)
+        if self._key is not None:
+            filter_flags = 0x1 | 0x4  # REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET
+            error = _ADVAPI.RegNotifyChangeKeyValue(int(self._key), True, filter_flags, self._changed, True)
+            if error:
+                raise ctypes.WinError(error)
+
+    def wait(self) -> bool:
+        handles = (wintypes.HANDLE * 2)(self._control, self._changed)
+        result = _KERNEL.WaitForMultipleObjects(len(handles), handles, False, 0xFFFFFFFF)  # INFINITE
+        if result not in (0, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result == 1
+
+    def wake(self) -> None:
+        with self._handle_lock:
+            if self._control:
+                _KERNEL.SetEvent(self._control)
+
+    def unsubscribe(self) -> None:
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+        if self._key is not None:
+            self._key.Close()
+            self._key = None
+        if self._listener is not None:
+            listener, token = self._listener, self._token
+            self._listener = self._token = None
+            try:
+                listener.remove_notification_changed(token)
+            except OSError as exc:
+                _LOG.debug("WinRT notification event already disconnected: %s", exc)
+        _KERNEL.ResetEvent(self._changed)
+
+    def close(self) -> None:
+        try:
+            self.unsubscribe()
+        finally:
+            with self._handle_lock:
+                _KERNEL.CloseHandle(self._changed)
+                _KERNEL.CloseHandle(self._control)
+                self._changed = self._control = None
 
 
 @dataclass
@@ -55,10 +277,38 @@ def _app_identity(app_id: str, app_name: str) -> tuple[str, tuple[str, ...], set
     basename = ntpath.basename(app_id).casefold()
     identifiers = {app_id.casefold(), app_name.casefold(), basename}
     exe_names = (basename,) if re.fullmatch(r"[\w .()+-]+\.exe", basename) else ()
+    # Store desktop identities contain a package family and an entry point. Keep the match exact.
+    package, _, _ = app_id.casefold().partition("!")
+    if re.fullmatch(r"(?:tencent\.(?:qq|qqnt)|tencenttechnology(?:shenzhen)?\.qq)_[a-z0-9]+", package):
+        identifiers.add("tencent.qq")
     for key, (aliases, known_exes) in _PRESETS.items():
         if identifiers & aliases:
             return key, exe_names or known_exes, identifiers | aliases
     return "CustomExe", exe_names, identifiers
+
+
+def _registered_status(app_id: str) -> str | None:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{_NOTIFICATION_SETTINGS}\\{app_id}") as key:
+            try:
+                if winreg.QueryValueEx(key, "Enabled")[0] == 0:
+                    return "disabled"
+            except FileNotFoundError:
+                pass
+            try:
+                if winreg.QueryValueEx(key, "ShowInActionCenter")[0] == 0:
+                    return "hidden"
+            except FileNotFoundError:
+                pass
+    except (OSError, ValueError):
+        return None
+    return "registered"
+
+
+def _match_event_identity(identities: list[_ToastIdentity], created: datetime) -> str:
+    candidates = {entry.app_id.casefold(): entry.app_id for entry in identities
+                  if abs(entry.delivered_at - created) <= _IDENTITY_TIME_WINDOW}
+    return next(iter(candidates.values())) if len(candidates) == 1 else ""
 
 
 class NotificationService:
@@ -71,12 +321,17 @@ class NotificationService:
         self._lifecycle_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._observer: _NotificationObserver | None = None
         self._request_pending = False
         self._status = "idle"
+        self._source: str | None = None
+        self._reason: str | None = None
         self._revision = 0
         self._listener_generation = 0
+        self._enabled_since = datetime.now(timezone.utc)
         self._unread: dict[str, _UnreadApp] = {}
         self._icons: dict[str, str] = {}
+        self._observed: OrderedDict[str, tuple[str, str, datetime]] = OrderedDict()
 
     def _state_locked(self) -> dict[str, Any]:
         items = [record.payload() for record in reversed(self._unread.values())]
@@ -88,6 +343,8 @@ class NotificationService:
                 **self._config,
                 "whitelist": list(self._config["whitelist"]),
                 "listenerState": self._status if self._config["enabled"] else "disabled",
+                "listenerSource": self._source if self._config["enabled"] else None,
+                "listenerReason": self._reason if self._config["enabled"] else None,
             },
         }
 
@@ -109,15 +366,46 @@ class NotificationService:
                 "unread": unread,
             }
 
-    def _set_status(self, status: str) -> None:
+    def get_settings_status(self) -> dict[str, Any]:
+        with self._lock:
+            state = self._status if self._config["enabled"] else "disabled"
+            reason = self._reason if self._config["enabled"] else None
+            whitelist = list(self._config["whitelist"])
+            observed = list(reversed(self._observed.values()))
+        apps = [{"appId": app_id, "appName": name} for app_id, name, _ in observed]
+        catalog = {item["appId"].casefold(): item for item in apps}
+        for key, name in _PRESET_NAMES.items():
+            catalog[key.casefold()] = {"appId": key, "appName": name}
+        entries = []
+        for value in whitelist:
+            identity = value.casefold()
+            match = next((row for row in observed if identity in _app_identity(row[0], row[1])[2]), None)
+            app = catalog.get(identity)
+            candidates = [match[0]] if match else []
+            if value and "\x00" not in value:
+                candidates.append(value)
+            preset = _app_identity(value, "")[0]
+            if preset in _PRESET_NAMES and preset.casefold() != identity:
+                candidates.append(preset)
+            windows = next((status for app_id in candidates if (status := _registered_status(app_id))), None)
+            entries.append({
+                "value": value,
+                "label": app["appName"] if app else value,
+                "matchedAppId": match[0] if match else None,
+                "windowsStatus": windows,
+            })
+        return {"listenerState": state, "listenerReason": reason, "apps": list(catalog.values()), "entries": entries}
+
+    def _set_status(self, status: str, *, source: str | None = None, reason: str | None = None) -> None:
         with self._event_lock:
             with self._lock:
-                if self._status == status:
+                if (self._status, self._source, self._reason) == (status, source, reason):
                     return
-                self._status = status
+                self._status, self._source, self._reason = status, source, reason
                 self._revision += 1
                 state = self._state_locked()
             self._on_event("updateNotificationState", state)
+            self._on_event("notificationSettingsChanged", None)
 
     def set_config(self, config: dict[str, Any]) -> None:
         config = normalize_notification_config(config)
@@ -125,8 +413,11 @@ class NotificationService:
             with self._lock:
                 if self._config == config:
                     return
-                if self._config["enabled"] != config["enabled"]:
+                enabled_changed = self._config["enabled"] != config["enabled"]
+                if enabled_changed:
                     self._listener_generation += 1
+                    self._enabled_since = datetime.now(timezone.utc)
+                    self._status, self._source, self._reason = "idle", None, None
                 self._config = config
                 self._whitelist = {item.casefold() for item in config["whitelist"]}
                 removed = []
@@ -143,6 +434,8 @@ class NotificationService:
                 for app_id in removed:
                     self._on_event("clearNotification", app_id)
             self._on_event("updateNotificationState", state)
+        if enabled_changed:
+            self._wake_observer()
 
     def _enabled_generation(self) -> int | None:
         with self._lock:
@@ -221,11 +514,11 @@ class NotificationService:
 
         if action == "open":
             try:
-                result["activated"] = activate_notification_window(record.app_id, record.exe_names)
+                result["error"] = activate_notification_window(record.app_id, record.exe_names)
             except OSError:
                 _LOG.warning("Unable to activate the notification application", exc_info=True)
-            if not result["activated"]:
                 result["error"] = "activation_failed"
+            result["activated"] = not result["error"]
         result["ok"] = not result["error"]
         return {**result, "state": self.get_state()}
 
@@ -269,22 +562,33 @@ class NotificationService:
                 self._thread.start()
                 return
         # pywebview's synchronous JavaScript evaluator needs the native UI thread to stay free.
-        threading.Thread(target=self._set_status, args=(access,), name="NotificationAccess", daemon=True).start()
+        reason = "initialization" if access == "unavailable" else None
+        threading.Thread(target=self._set_status, args=(access,), kwargs={"reason": reason},
+                         name="NotificationAccess", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake_observer()
+
+    def retry(self) -> None:
+        self._wake_observer()
+
+    def _wake_observer(self) -> None:
+        with self._lifecycle_lock:
+            if self._observer is not None:
+                self._observer.wake()
 
     def _run(self) -> None:
         combase = ctypes.windll.combase
         initialized = combase.RoInitialize(1) >= 0  # RO_INIT_MULTITHREADED
         try:
             if not initialized:
-                self._set_status("unavailable")
+                self._set_status("unavailable", reason="initialization")
                 return
             asyncio.run(self._listen())
         except (ImportError, OSError, TimeoutError):
             if not self._stop.is_set():
-                self._set_status("unavailable")
+                self._set_status("unavailable", reason="subscription")
                 _LOG.warning("Windows notification listener stopped", exc_info=True)
         finally:
             if initialized:
@@ -293,81 +597,132 @@ class NotificationService:
                 self._thread = None
 
     async def _listen(self) -> None:
-        from winrt.windows.ui.notifications import NotificationKinds, UserNotificationChangedKind
+        from winrt.windows.ui.notifications import NotificationKinds
         from winrt.windows.ui.notifications.management import UserNotificationListener, UserNotificationListenerAccessStatus
 
         listener = UserNotificationListener.current
-        loop = asyncio.get_running_loop()
-        pending: asyncio.Queue[tuple[int, int]] = asyncio.Queue()
-        token = None
-
-        def changed(_sender: Any, args: Any) -> None:
-            generation = self._enabled_generation()
-            if generation is not None and args.change_kind == UserNotificationChangedKind.ADDED and not self._stop.is_set():
-                try:
-                    loop.call_soon_threadsafe(pending.put_nowait, (args.user_notification_id, generation))
-                except RuntimeError:
-                    pass  # The application has already closed the event loop.
-
+        observer = _NotificationObserver()
+        with self._lifecycle_lock:
+            self._observer = observer
         try:
-            try:
-                token = listener.add_notification_changed(changed)
-            except OSError:
-                _LOG.debug("Windows notification events are unavailable; polling the listener", exc_info=True)
-            if token is not None:
-                self._set_status("listening")
-
-            seen: set[int] = set()
-            seen_generation: int | None = None
             while not self._stop.is_set():
+                generation = self._enabled_generation()
+                if generation is None:
+                    observer.wait()
+                    continue
                 if listener.get_access_status() != UserNotificationListenerAccessStatus.ALLOWED:
                     self._set_status("denied")
                     return
-                if token is None:
-                    generation = self._enabled_generation()
-                    if generation is not None:
+                source = observer.subscribe(listener)
+                seen: OrderedDict[tuple[int, datetime], None] = OrderedDict()
+                hints: OrderedDict[int, list[_ToastIdentity]] = OrderedDict()
+                with self._lock:
+                    enabled_since = self._enabled_since
+                try:
+                    while not self._stop.is_set() and self._enabled_generation() == generation:
+                        if listener.get_access_status() != UserNotificationListenerAccessStatus.ALLOWED:
+                            self._set_status("denied")
+                            return
+                        try:
+                            changes = observer.read_changes()
+                        except OSError as error:
+                            _LOG.debug("Push notification log disconnected: %s", error)
+                            source = observer.subscribe_registry()
+                        else:
+                            self._remember_event_identities(hints, changes)
                         try:
                             entries = await asyncio.wait_for(listener.get_notifications_async(NotificationKinds.TOAST), 5)
                         except (OSError, TimeoutError):
-                            self._set_status("unavailable")
-                            await asyncio.sleep(_POLL_INTERVAL)
-                            continue
-                        ids = {entry.id for entry in entries}
-                        self._set_status("polling")
-                        if seen_generation == generation:
-                            incoming = [entry for entry in entries if entry.id not in seen]
-                            for entry in sorted(incoming, key=lambda item: item.creation_time):
-                                self._receive(entry, generation)
-                        seen = ids
-                        seen_generation = generation
-                    await asyncio.sleep(_POLL_INTERVAL)
-                    continue
+                            self._set_status("unavailable", source=source, reason="snapshot")
+                        else:
+                            if not self._stop.is_set() and self._enabled_generation() == generation:
+                                self._set_status("listening", source=source)
+                                self._receive_snapshot(entries, seen, generation, enabled_since, hints)
 
-                try:
-                    notification_id, generation = await asyncio.wait_for(pending.get(), _POLL_INTERVAL)
-                except TimeoutError:
-                    continue
-                if self._enabled_generation() == generation:
-                    try:
-                        entry = listener.get_notification(notification_id)
-                    except OSError:
-                        continue
-                    self._receive(entry, generation)
+                        # Wait without a timer. A control change may only reconfigure the subscription.
+                        if not self._stop.is_set() and self._enabled_generation() == generation and observer.wait():
+                            observer.rearm()
+                finally:
+                    observer.unsubscribe()
         finally:
-            if token is not None:
-                listener.remove_notification_changed(token)
+            with self._lifecycle_lock:
+                self._observer = None
+            observer.close()
 
-    def _receive(self, entry: Any, generation: int) -> None:
+    @staticmethod
+    def _remember_event_identities(hints: OrderedDict[int, list[_ToastIdentity]], changes: list[_ToastIdentity]) -> None:
+        for change in changes:
+            group = hints.get(change.notification_id, [])
+            hints[change.notification_id] = [*group[-3:], change]
+            hints.move_to_end(change.notification_id)
+            if len(hints) > 1024:
+                hints.popitem(last=False)
+
+    def _receive_snapshot(self, entries: Any, seen: OrderedDict[tuple[int, datetime], None],
+                          generation: int, enabled_since: datetime,
+                          hints: OrderedDict[int, list[_ToastIdentity]]) -> None:
+        incoming = []
+        for entry in entries:
+            ident = self._notification_key(entry)
+            if ident is None or ident in seen:
+                continue
+            incoming.append((ident, entry))
+        observed_changed = False
+        for ident, entry in sorted(incoming, key=lambda item: item[0][1]):
+            if ident in seen:
+                continue
+            fallback = _match_event_identity(hints.get(ident[0], []), ident[1])
+            updated = self._receive(entry, generation, deliver=ident[1] >= enabled_since, fallback_app_id=fallback)
+            if updated is not None:
+                observed_changed |= updated
+                seen[ident] = None
+                if len(seen) > 4096:
+                    seen.popitem(last=False)
+        if observed_changed:
+            self._on_event("notificationSettingsChanged", None)
+
+    @staticmethod
+    def _notification_key(entry: Any) -> tuple[int, datetime] | None:
+        try:
+            return entry.id, entry.creation_time.astimezone(timezone.utc)
+        except (AttributeError, OSError, ValueError):
+            return None
+
+    def _receive(self, entry: Any, generation: int, *, deliver: bool = True, fallback_app_id: str = "") -> bool | None:
         if entry is None or self._stop.is_set() or self._enabled_generation() != generation:
-            return
+            return None
+        try:
+            timestamp = entry.creation_time
+        except (AttributeError, OSError):
+            return None
+        if not isinstance(timestamp, datetime):
+            return None
         try:
             app_info = entry.app_info
             app_id = app_info.app_user_model_id
-            timestamp = entry.creation_time
         except (AttributeError, OSError):
-            return
+            app_info, app_id = None, None
+        if not isinstance(app_id, str) or not app_id.strip():
+            if not fallback_app_id:
+                return None
+            app_info, app_id = None, fallback_app_id
         try:
             app_name = app_info.display_info.display_name
         except (AttributeError, OSError):
             app_name = app_id
-        self.add(app_id, app_name, timestamp, generation=generation)
+        app_name = app_name if isinstance(app_name, str) and app_name else app_id
+        timestamp = timestamp.astimezone(timezone.utc)
+        identity = app_id.casefold()
+        with self._lock:
+            if not self._config["enabled"] or generation != self._listener_generation:
+                return None
+            latest = self._observed.get(identity)
+            observed_changed = latest is None or latest[:2] != (app_id, app_name)
+            if latest is None or latest[2] <= timestamp:
+                self._observed[identity] = (app_id, app_name, timestamp)
+                self._observed.move_to_end(identity)
+            if len(self._observed) > 128:
+                self._observed.popitem(last=False)
+        if deliver:
+            self.add(app_id, app_name, timestamp, generation=generation)
+        return observed_changed

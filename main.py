@@ -346,8 +346,15 @@ class FluidCloudApp:
         self._push_settings_js("__onQuotaBusy", event)
 
     def _on_notification_event(self, method: str, payload: Any) -> None:
+        if self._stop_event.is_set():
+            return
+        if method == "notificationSettingsChanged":
+            window = self.settings_window
+            if window is not None and window.events.loaded.is_set():
+                self._push_settings_js("__onNotificationSettingsChanged", payload)
+            return
         win = self.window
-        if win is None or not win.events.loaded.is_set() or self._stop_event.is_set():
+        if win is None or not win.events.loaded.is_set():
             return
         if method == "clearNotification" and payload is None:
             self._push_js("FluidCloudAPI?.clearNotification")
@@ -371,6 +378,23 @@ class FluidCloudApp:
     def _apply_notification_config(self) -> None:
         self.notifications.set_config(self.config["notifications"])
         self._start_notifications()
+
+    def get_notification_settings(self, retry: bool = False) -> dict[str, Any]:
+        if retry:
+            self.notifications.retry()
+            self._start_notifications()
+        return self.notifications.get_settings_status()
+
+    def open_notification_settings(self, page: str) -> bool:
+        paths = {"notifications": "ms-settings:notifications", "access": "ms-settings:privacy-notifications"}
+        uri = paths.get(page)
+        if not uri:
+            return False
+        try:
+            os.startfile(uri)
+        except OSError:
+            return False
+        return True
 
     def _compute_default_backdrop_visible(self) -> bool:
         liquid_op = float(self.config.get("liquidOpacity", self.config.get("glassAlpha", 0.78)))
@@ -1217,6 +1241,8 @@ class _SettingsBridgeProxy:
 
     def get_settings_payload(self): return self._app.get_settings_payload()
     def update_config(self, partial): return self._app.update_config(partial)
+    def get_notification_settings(self, retry=False): return self._app.get_notification_settings(retry)
+    def open_notification_settings(self, page): return self._app.open_notification_settings(page)
     def get_quotas(self): return self._app.get_quotas()
     def refresh_quotas(self, provider_id=None): return self._app.refresh_quotas(provider_id)
     def test_quota_provider(self, provider_cfg): return self._app.test_quota_provider(provider_cfg)

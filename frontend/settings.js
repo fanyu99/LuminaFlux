@@ -59,82 +59,23 @@ const OPTICS_META = [
   ["frost", "磨砂质感", 0, 0.8, 0.02, 0.28, ""],
 ];
 
-function makeCoverDataUrl(c1, c2, c3) {
-  const cv = document.createElement("canvas");
-  cv.width = 240;
-  cv.height = 180;
-  const ctx = cv.getContext("2d");
-  const g = ctx.createLinearGradient(0, 0, 240, 180);
-  g.addColorStop(0, c1);
-  g.addColorStop(0.55, c2);
-  g.addColorStop(1, c3);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 240, 180);
-  ctx.strokeStyle = "rgba(255,255,255,0.45)";
-  ctx.lineWidth = 2;
-  for (const r of [24, 42, 60]) {
-    ctx.beginPath();
-    ctx.ellipse(120, 90, r * 1.35, r, -0.45, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  return cv.toDataURL("image/png");
-}
-
-const DEMO_COVERS = [
-  {
-    id: "aurora",
-    name: "熔岩星云",
-    title: "极光漫游",
-    artist: "LuminaFlux · 液态声景",
-    source: "QQ音乐",
-    positionSec: 102,
-    durationSec: 236,
-    lyrics: [
-      "晚风掠过透明的窗沿",
-      "霓虹在云层边缘轻轻晕开",
-      "流光在指尖折射出星海的轮廓",
-      "时间慢成一帧温柔的涟漪",
-      "把这一刻收进悬浮的梦里",
-    ],
-    src: makeCoverDataUrl("#ec4899", "#f97316", "#7c3aed"),
-  },
-  {
-    id: "emerald",
-    name: "晨雾翡翠",
-    title: "晨雾微光",
-    artist: "LuminaFlux · 自然采样",
-    source: "QQ音乐",
-    positionSec: 84,
-    durationSec: 215,
-    lyrics: [
-      "薄雾穿过安静的松林",
-      "第一缕微光落在露水上",
-      "呼吸里都是潮湿而清澈的青草香",
-      "远处的钟声轻轻敲醒清晨",
-      "让心绪随波纹缓缓扩散",
-    ],
-    src: makeCoverDataUrl("#0f766e", "#22c55e", "#38bdf8"),
-  },
-  {
-    id: "amber",
-    name: "深空蔚蓝",
-    title: "深空航线",
-    artist: "LuminaFlux · 星际电台",
-    source: "Edge 浏览器",
-    positionSec: 128,
-    durationSec: 254,
-    lyrics: [
-      "信号穿过寂静的轨道",
-      "舷窗外是缓缓旋转的蓝色弧线",
-      "失重的光点漂浮在无垠星海之间",
-      "每一段旋律都指向未来的坐标",
-      "我们在微光中继续向深空航行",
-    ],
-    src: makeCoverDataUrl("#1d4ed8", "#06b6d4", "#8b5cf6"),
-  },
-];
+const PREVIEW_FALLBACK_MEDIA = {
+  title: "极光漫游",
+  artist: "LuminaFlux · 液态声景",
+  source: "未检测到媒体源",
+  positionSec: 102,
+  durationSec: 236,
+  lyrics: [
+    "晚风掠过透明的窗沿",
+    "霓虹在云层边缘轻轻晕开",
+    "流光在指尖折射出星海的轮廓",
+    "时间慢成一帧温柔的涟漪",
+    "把这一刻收进悬浮的梦里",
+  ],
+};
 
 const DEFAULT_GAME_MODE_EXCLUDE = ["chrome.exe", "msedge.exe", "PotPlayerMini64.exe"];
+const DEFAULT_NOTIFICATION_APPS = ["QQ", "WeChat", "DingTalk", "Feishu", "Telegram"];
 
 const DEFAULT_CONFIG = {
   appearanceMode: "system",
@@ -158,6 +99,7 @@ const DEFAULT_CONFIG = {
   hoverExpand: true,
   floatEnabled: true,
   reducedMotion: false,
+  notifications: { enabled: true, whitelist: DEFAULT_NOTIFICATION_APPS },
   gameMode: {
     autoDetectFullscreen: true,
     clickThrough: true,
@@ -187,6 +129,11 @@ const state = {
     reason: "",
     processName: "",
   },
+  notificationSettings: null,
+  notificationSaving: false,
+  notificationChecking: false,
+  notificationRefreshPending: false,
+  notificationCheckFailed: false,
   quotaResults: [],
   quotaPresets: [],
   cliPresets: [],
@@ -199,8 +146,8 @@ const state = {
   systemTheme: null,
   media: null,
   coverColors: null,
-  activeCoverId: DEMO_COVERS[0].id,
-  useDemoCover: false,
+  extractedCoverKey: "",
+  initialHydrated: false,
   activeTab: "appearance",
   previewMode: "card",
   previewLyricsOpen: true,
@@ -241,11 +188,7 @@ function resolveSystemPalette(isDark) {
 }
 
 function getActiveCoverSrc() {
-  if (!state.useDemoCover && state.media && state.media.connected && state.media.cover) {
-    return state.media.cover;
-  }
-  const demo = DEMO_COVERS.find((c) => c.id === state.activeCoverId) || DEMO_COVERS[0];
-  return demo.src;
+  return (state.media && state.media.connected && state.media.cover) ? state.media.cover : "";
 }
 
 /* ---------- Toast & Config Persistence ---------- */
@@ -383,7 +326,7 @@ const stage3d = $("stage3d");
 const miniIslandEl = $("miniIsland");
 const miniGlCanvas = $("miniGlCanvas");
 const miniLiquid = window.LiquidGL && miniGlCanvas && miniIslandEl
-  ? new window.LiquidGL(miniGlCanvas, miniIslandEl)
+  ? new window.LiquidGL(miniGlCanvas, miniIslandEl, { startPaused: true })
   : null;
 if (miniLiquid && miniLiquid.gl) {
   miniIslandEl.classList.add("has-gl");
@@ -428,6 +371,7 @@ function switchTab(nextTab) {
   }
   moveNavPill();
   if (nextTab === "appearance") drawRoi();
+  if (nextTab === "notifications") refreshNotificationSettings();
   $("contentScroll").scrollTop = 0;
 }
 
@@ -498,36 +442,97 @@ function toHsl(r, g, b) {
   return [((h / 6) + 1) % 1, d / (1 - Math.abs(2 * l - 1)), l];
 }
 
+function readVisualSnapshot() {
+  try {
+    const raw = localStorage.getItem("luminaflux.activeVisualState");
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeVisualSnapshot(palette, isDark) {
+  try {
+    const payload = {
+      isDark: Boolean(isDark),
+      appearanceMode: state.config.appearanceMode || "system",
+      themeMode: state.config.themeMode || "plasma",
+      palette: {
+        base: [...palette.base],
+        primary: [...palette.primary],
+        secondary: [...palette.secondary],
+        accent: [...palette.accent],
+      },
+      coverKey: state.extractedCoverKey || "",
+      coverColors: state.coverColors || null,
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem("luminaflux.activeVisualState", JSON.stringify(payload));
+  } catch {}
+}
+
 function paletteFromPixels(pixels) {
-  const buckets = Array.from({ length: 12 }, () => ({ w: 0, h: 0, s: 0 }));
+  const bucketCount = 12;
+  const buckets = Array.from({ length: bucketCount }, () => ({
+    weight: 0, hSin: 0, hCos: 0, sSum: 0, lSum: 0,
+  }));
+  let avgR = 0, avgG = 0, avgB = 0, totalPx = 0;
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] < 128) continue;
-    const [h, s, l] = toHsl(pixels[i], pixels[i + 1], pixels[i + 2]);
-    if (l < 0.08 || l > 0.94 || s < 0.12) continue;
-    const w = 0.1 + s * s;
-    const b = buckets[Math.floor(h * 12) % 12];
-    b.w += w;
-    b.h += h * w;
-    b.s += s * w;
+    const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+    avgR += r; avgG += g; avgB += b; totalPx++;
+    const [h, s, l] = toHsl(r, g, b);
+    if (l < 0.08 || l > 0.94) continue;
+    const vibrancy = (s * s * 2.4 + 0.12) * (1.0 - Math.abs(l - 0.52) * 1.3);
+    const idx = Math.floor(h * bucketCount) % bucketCount;
+    const bkt = buckets[idx];
+    const angle = h * Math.PI * 2;
+    bkt.weight += vibrancy;
+    bkt.hSin += Math.sin(angle) * vibrancy;
+    bkt.hCos += Math.cos(angle) * vibrancy;
+    bkt.sSum += s * vibrancy;
+    bkt.lSum += l * vibrancy;
   }
-  const ranked = buckets.filter((b) => b.w > 0).sort((a, b) => b.w - a.w).map((b) => [b.h / b.w, b.s / b.w]);
-  if (!ranked.length) return null;
+  const ranked = buckets
+    .filter((b) => b.weight > 0.01)
+    .map((b) => {
+      let h = Math.atan2(b.hSin, b.hCos) / (Math.PI * 2);
+      if (h < 0) h += 1;
+      return { weight: b.weight, h, s: b.sSum / b.weight, l: b.lSum / b.weight };
+    })
+    .sort((a, b) => b.weight - a.weight);
+  if (!ranked.length) {
+    const [h] = totalPx > 0 ? toHsl(avgR / totalPx, avgG / totalPx, avgB / totalPx) : [0.55];
+    ranked.push({ h, s: 0.45, l: 0.55, weight: 1 });
+  }
   const dist = (a, b) => Math.min(Math.abs(a - b), 1 - Math.abs(a - b));
-  const [h, s] = ranked[0];
-  const [h2, s2] = ranked.find(([c]) => dist(c, h) > 0.14) || [(h + 0.18) % 1, 0.85];
-  const [h3] = ranked.find(([c]) => dist(c, h) > 0.12 && dist(c, h2) > 0.12) || [(h2 + 0.12) % 1];
+  const c1 = ranked[0];
+  const primaryH = c1.h;
+  const primaryS = Math.min(0.98, Math.max(0.68, c1.s * 1.25));
+  const primaryL = Math.min(0.66, Math.max(0.50, c1.l * 1.05));
+
+  const c2 = ranked.find((c) => dist(c.h, primaryH) > 0.14);
+  const secondaryH = c2 ? c2.h : (primaryH + 0.18) % 1;
+  const secondaryS = c2 ? Math.min(0.96, Math.max(0.65, c2.s * 1.2)) : 0.85;
+  const secondaryL = c2 ? Math.min(0.64, Math.max(0.46, c2.l)) : 0.54;
+
+  const c3 = ranked.find((c) => dist(c.h, primaryH) > 0.12 && dist(c.h, secondaryH) > 0.12);
+  const accentH = c3 ? c3.h : (secondaryH + 0.12) % 1;
+  const accentS = c3 ? Math.min(0.95, Math.max(0.62, c3.s * 1.15)) : 0.80;
+  const accentL = 0.62;
+
   return {
     dark: {
-      base: hslToRgb01(h, 0.48, 0.065),
-      primary: hslToRgb01(h, clamp(s * 1.25, 0.68, 0.98), 0.58),
-      secondary: hslToRgb01(h2, clamp(s2 * 1.20, 0.65, 0.96), 0.53),
-      accent: hslToRgb01(h3, 0.80, 0.62),
+      base: hslToRgb01(primaryH, Math.min(0.65, primaryS * 0.7), 0.065),
+      primary: hslToRgb01(primaryH, primaryS, primaryL),
+      secondary: hslToRgb01(secondaryH, secondaryS, secondaryL),
+      accent: hslToRgb01(accentH, accentS, accentL),
     },
     light: {
-      base: hslToRgb01(h, 0.65, 0.96),
-      primary: hslToRgb01(h, 0.66, 0.78),
-      secondary: hslToRgb01(h2, 0.62, 0.82),
-      accent: hslToRgb01(h3, 0.65, 0.86),
+      base: hslToRgb01(primaryH, 0.65, 0.96),
+      primary: hslToRgb01(primaryH, 0.66, 0.78),
+      secondary: hslToRgb01(secondaryH, 0.62, 0.82),
+      accent: hslToRgb01(accentH, 0.65, 0.86),
     },
   };
 }
@@ -551,22 +556,31 @@ function renderMiniLyrics(lines, activeIdx = 2) {
   });
 }
 
-async function sampleActiveCover() {
+function renderPreviewMediaMeta() {
   const src = getActiveCoverSrc();
-  const isLive = !state.useDemoCover && state.media && state.media.connected && state.media.title;
-  const demo = DEMO_COVERS.find((c) => c.id === state.activeCoverId) || DEMO_COVERS[0];
+  const isLive = Boolean(state.media && state.media.connected && state.media.title);
 
-  for (const img of document.querySelectorAll("[data-demo-cover]")) {
-    img.src = src;
+  for (const img of document.querySelectorAll("[data-preview-cover]")) {
+    if (src) {
+      if (img.getAttribute("src") !== src) img.src = src;
+      img.hidden = false;
+    } else {
+      img.removeAttribute("src");
+      img.hidden = true;
+    }
   }
-  const title = isLive ? state.media.title : demo.title;
+  for (const fb of document.querySelectorAll("[data-preview-cover-fallback]")) {
+    fb.hidden = Boolean(src);
+  }
+
+  const title = isLive ? state.media.title : PREVIEW_FALLBACK_MEDIA.title;
   const sub = isLive
     ? ([state.media.artist, state.media.album].filter(Boolean).join(" · ") || state.media.appName || "LuminaFlux")
-    : demo.artist;
-  const sourceName = isLive ? (state.media.appName || "系统媒体") : demo.source;
-  const posSec = isLive ? (Number(state.media.position) || 0) : demo.positionSec;
-  const durSec = isLive ? (Number(state.media.duration) || 0) : demo.durationSec;
-  const lyricLines = demo.lyrics;
+    : PREVIEW_FALLBACK_MEDIA.artist;
+  const sourceName = isLive ? (state.media.appName || "系统媒体") : PREVIEW_FALLBACK_MEDIA.source;
+  const posSec = isLive ? (Number(state.media.position) || 0) : PREVIEW_FALLBACK_MEDIA.positionSec;
+  const durSec = isLive ? (Number(state.media.duration) || 0) : PREVIEW_FALLBACK_MEDIA.durationSec;
+  const lyricLines = PREVIEW_FALLBACK_MEDIA.lyrics;
   const activeLine = lyricLines[2] || "";
 
   $("miniSongTitle").textContent = title;
@@ -587,22 +601,75 @@ async function sampleActiveCover() {
     $("miniTimeCurrent").textContent = "01:42";
     $("miniTimeDuration").textContent = "03:56";
   }
+}
 
+let coverExtractToken = 0;
+
+async function extractCoverColors(src, coverKey) {
+  if (!src) {
+    coverExtractToken += 1;
+    state.coverColors = null;
+    state.extractedCoverKey = "";
+    return;
+  }
+  if (coverKey === state.extractedCoverKey && state.coverColors) return;
+
+  const snap = readVisualSnapshot();
+  if (snap && snap.coverKey === coverKey && snap.coverColors && snap.coverColors.dark && snap.coverColors.light) {
+    state.coverColors = snap.coverColors;
+    state.extractedCoverKey = coverKey;
+    return;
+  }
+
+  const token = ++coverExtractToken;
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.src = src;
+  let timer = null;
   try {
-    await img.decode();
+    await Promise.race([
+      img.decode(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("decode_timeout")), 400); }),
+    ]);
+    if (token !== coverExtractToken) return;
     const cv = document.createElement("canvas");
     cv.width = cv.height = 48;
     const ctx = cv.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, 48, 48);
     state.coverColors = paletteFromPixels(ctx.getImageData(0, 0, 48, 48).data);
+    state.extractedCoverKey = coverKey;
   } catch {
+    if (token !== coverExtractToken) return;
     state.coverColors = null;
+    state.extractedCoverKey = "";
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
-  applyAppearanceVisuals();
+}
+
+async function syncCoverAndPreview({ immediatePalette = false, awaitCover = false } = {}) {
+  renderPreviewMediaMeta();
+  const src = getActiveCoverSrc();
+  const coverKey = src ? ((state.media && state.media.coverHash) || src.slice(0, 96)) : "";
+  if (!src) {
+    coverExtractToken += 1;
+    state.coverColors = null;
+    state.extractedCoverKey = "";
+    applyAppearanceVisuals({ immediatePalette });
+    syncPreviewBackground();
+    return;
+  }
+  if (state.config.themeMode === "adaptive" || awaitCover) {
+    await extractCoverColors(src, coverKey);
+    applyAppearanceVisuals({ immediatePalette });
+    syncPreviewBackground();
+    return;
+  }
+  applyAppearanceVisuals({ immediatePalette });
   syncPreviewBackground();
+  extractCoverColors(src, coverKey).then(() => {
+    if (state.config.themeMode === "adaptive") applyAppearanceVisuals();
+  });
 }
 
 /* ---------- Appearance & Optics ---------- */
@@ -622,7 +689,7 @@ function normalizeGameModeConfig(gm) {
   };
 }
 
-function applyAppearanceVisuals() {
+function applyAppearanceVisuals({ immediatePalette = false } = {}) {
   const c = state.config;
   const isDark = getEffectiveIsDark();
   const rm = isReducedMotionActive();
@@ -632,8 +699,9 @@ function applyAppearanceVisuals() {
   const dot = $("paletteDot");
   dot.className = "palette-dot " + (c.themeMode === "adaptive" ? "dot-adaptive" : c.themeMode === "system" ? "dot-system" : "dot-plasma");
 
-  const activePalette = c.themeMode === "adaptive" && state.coverColors
-    ? state.coverColors[isDark ? "dark" : "light"]
+  const hasLiveCoverColors = Boolean(getActiveCoverSrc() && state.coverColors);
+  const activePalette = c.themeMode === "adaptive"
+    ? (hasLiveCoverColors ? state.coverColors[isDark ? "dark" : "light"] : resolveSystemPalette(isDark))
     : c.themeMode === "system"
       ? resolveSystemPalette(isDark)
       : (isDark ? PLASMA_DARK : PLASMA_LIGHT);
@@ -642,6 +710,8 @@ function applyAppearanceVisuals() {
   root.style.setProperty("--primary", rgb01ToCss(activePalette.primary));
   root.style.setProperty("--secondary", rgb01ToCss(activePalette.secondary));
   root.style.setProperty("--accent", rgb01ToCss(activePalette.accent));
+  root.style.setProperty("--theme-base-rgb", rgb01ToTriplet(activePalette.base));
+  root.style.setProperty("--glass-tint-rgb", isDark ? rgb01ToTriplet(activePalette.base) : "255, 255, 255");
   root.style.setProperty("--accent-1-rgb", rgb01ToTriplet(activePalette.primary));
   root.style.setProperty("--accent-2-rgb", rgb01ToTriplet(activePalette.secondary));
   root.style.setProperty("--accent-3-rgb", rgb01ToTriplet(activePalette.accent));
@@ -661,8 +731,13 @@ function applyAppearanceVisuals() {
   $("miniIsland").classList.toggle("is-floating", Boolean(c.floatEnabled) && !rm);
   if (rm) stage3d.style.transform = "rotateX(0deg) rotateY(0deg)";
 
+  if (state.initialHydrated || immediatePalette) {
+    writeVisualSnapshot(activePalette, isDark);
+  }
+
   if (miniLiquid) {
-    miniLiquid.setPalette(activePalette);
+    const snapNow = Boolean(immediatePalette) || miniLiquid.paused;
+    miniLiquid.setPalette(activePalette, snapNow);
     miniLiquid.setParams({
       liquidOpacity: c.liquidOpacity,
       glassAlpha: c.liquidOpacity,
@@ -675,6 +750,10 @@ function applyAppearanceVisuals() {
       reducedMotion: rm,
       mode: state.previewMode,
     });
+    if (snapNow) {
+      miniLiquid.setPaused(false);
+      miniLiquid.renderNow();
+    }
   }
 }
 
@@ -722,28 +801,6 @@ function buildOpticsControls() {
 
     row.append(nameSpan, out, input);
     grid.append(row);
-  }
-}
-
-function renderCoverSamples() {
-  const wrap = $("coverSamples");
-  wrap.replaceChildren();
-  for (const item of DEMO_COVERS) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "cover-sample-btn";
-    btn.setAttribute("aria-pressed", String(state.useDemoCover && item.id === state.activeCoverId));
-    btn.innerHTML = `<img src="${item.src}" alt="" /><span>${item.name}</span>`;
-    btn.addEventListener("click", () => {
-      state.activeCoverId = item.id;
-      state.useDemoCover = true;
-      $("selPalette").value = "adaptive";
-      renderCoverSamples();
-      sampleActiveCover();
-      persistConfig({ themeMode: "adaptive" }, true);
-      announce(`已切换封面取色样本：${item.name}`);
-    });
-    wrap.append(btn);
   }
 }
 
@@ -1072,6 +1129,177 @@ $("clearBgBtn").addEventListener("click", async () => {
   updateJsonPreview();
   announce("已清除背景图片");
 });
+
+/* ---------- Notifications ---------- */
+function renderNotificationSettings() {
+  const config = state.config.notifications || DEFAULT_CONFIG.notifications;
+  const info = state.notificationSettings;
+  const listener = config.enabled === false ? "disabled" : (info?.listenerState || "idle");
+  const listening = listener === "listening";
+  const statuses = {
+    idle: ["正在启动", ""],
+    disabled: ["未开启", ""],
+    listening: ["运行中", ""],
+    denied: ["缺少权限", "请允许通知访问后重新检查。"],
+    unavailable: ["监听不可用", info?.listenerReason === "snapshot" ? "无法读取 Windows 通知，请重新检查。" : "无法订阅 Windows 通知，请重新检查。"],
+  };
+  const [title, hint] = state.notificationCheckFailed ? ["检查失败", "请重新检查通知监听状态。"] :
+    (!api() ? ["未连接", "请在 LuminaFlux 桌面端管理通知。"] : (statuses[listener] || statuses.idle));
+  $("notificationStatusBadge").textContent = title;
+  $("notificationStatusBadge").classList.toggle("active", listening && !state.notificationCheckFailed);
+  $("notificationStatusHint").textContent = state.gameModeStatus.active && listening ? "游戏模式下仅显示角标。" : hint;
+  $("notificationStatusHint").hidden = !$("notificationStatusHint").textContent;
+  $("openNotificationAccessSettings").hidden = listener !== "denied";
+  $("chkNotifications").checked = config.enabled !== false;
+
+  const whitelist = Array.isArray(config.whitelist) ? config.whitelist : [];
+  const diagnostics = new Map((info?.entries || []).map((entry) => [entry.value, entry]));
+  const list = $("notificationAppList");
+  list.replaceChildren();
+  if (!whitelist.length) {
+    const empty = document.createElement("span");
+    empty.className = "proc-empty";
+    empty.textContent = "暂无通知应用";
+    list.append(empty);
+  }
+  for (const value of whitelist) {
+    const entry = diagnostics.get(value);
+    const name = entry?.label || value;
+    const row = document.createElement("div");
+    row.className = "form-row";
+    const label = document.createElement("div");
+    label.className = "form-label";
+    const strong = document.createElement("strong");
+    strong.textContent = name;
+    strong.title = name;
+    const note = document.createElement("span");
+    note.className = "form-hint";
+    if (entry?.windowsStatus === "disabled") {
+      note.textContent = "Windows 通知已关闭";
+    } else if (entry?.windowsStatus === "hidden") {
+      note.textContent = "未在 Windows 通知中心显示";
+    } else if (entry?.matchedAppId) {
+      note.textContent = "已匹配系统通知";
+    } else {
+      note.textContent = "等待系统通知";
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn sm";
+    remove.textContent = "移除";
+    remove.setAttribute("aria-label", `移除 ${value}`);
+    remove.disabled = state.notificationSaving;
+    remove.addEventListener("click", () => saveNotificationSettings({ whitelist: whitelist.filter((item) => item !== value) }, `已移除通知应用：${name}`));
+    label.append(strong, note);
+    row.append(label, remove);
+    list.append(row);
+  }
+
+  const select = $("notificationAppPreset");
+  const selected = select.value;
+  const active = new Set(whitelist.map((value) => value.toLowerCase()));
+  const apps = info?.apps || DEFAULT_NOTIFICATION_APPS.map((appId) => ({ appId, appName: appId }));
+  const available = apps.filter((app) => !active.has(app.appId.toLowerCase()));
+  select.replaceChildren(...available.map(({ appId, appName }) => new Option(appName === appId ? appName : `${appName} · ${appId}`, appId)));
+  if (available.some((app) => app.appId === selected)) select.value = selected;
+  if (!available.length) select.append(new Option("暂无可添加的应用", ""));
+  select.title = select.selectedOptions[0]?.textContent || "";
+  for (const id of ["chkNotifications", "notificationAppInput", "addNotificationApp"]) {
+    $(id).disabled = state.notificationSaving || !api();
+  }
+  select.disabled = $("addNotificationPreset").disabled = state.notificationSaving || !available.length || !api();
+}
+
+async function refreshNotificationSettings(retry = false) {
+  const a = api();
+  if (!a?.get_notification_settings) return;
+  if (state.notificationChecking) {
+    state.notificationRefreshPending = true;
+    return;
+  }
+  state.notificationChecking = true;
+  if (retry) $("refreshNotificationStatus").disabled = true;
+  try {
+    const result = await a.get_notification_settings(retry);
+    if (state.notificationCheckFailed || JSON.stringify(result) !== JSON.stringify(state.notificationSettings)) {
+      state.notificationSettings = result;
+      state.notificationCheckFailed = false;
+      renderNotificationSettings();
+    }
+  } catch {
+    state.notificationCheckFailed = true;
+    renderNotificationSettings();
+  } finally {
+    state.notificationChecking = false;
+    $("refreshNotificationStatus").disabled = false;
+    if (state.notificationRefreshPending) {
+      state.notificationRefreshPending = false;
+      refreshNotificationSettings();
+    }
+  }
+}
+
+async function saveNotificationSettings(partial, message) {
+  const a = api();
+  if (!a?.update_config || state.notificationSaving) return false;
+  state.notificationSaving = true;
+  renderNotificationSettings();
+  try {
+    const saved = await a.update_config({ notifications: partial });
+    if (!saved?.notifications) throw new Error("Missing notification settings");
+    state.config.notifications = saved.notifications;
+    updateJsonPreview();
+    announce(message);
+    return true;
+  } catch {
+    announce("保存通知设置失败，请重试");
+    return false;
+  } finally {
+    state.notificationSaving = false;
+    renderNotificationSettings();
+    refreshNotificationSettings();
+  }
+}
+
+async function addNotificationApp(value) {
+  const appId = value.trim();
+  if (!appId) return false;
+  const list = state.config.notifications.whitelist;
+  if (list.some((item) => item.toLowerCase() === appId.toLowerCase())) {
+    announce("该应用已在白名单中");
+    return false;
+  }
+  return saveNotificationSettings({ whitelist: [...list, appId] }, `已添加通知应用：${appId}`);
+}
+
+$("chkNotifications").addEventListener("change", (event) => {
+  const enabled = event.target.checked;
+  saveNotificationSettings({ enabled }, enabled ? "已开启通知胶囊" : "已关闭通知胶囊");
+});
+$("notificationAppPreset").addEventListener("change", (event) => {
+  event.target.title = event.target.selectedOptions[0]?.textContent || "";
+});
+$("addNotificationPreset").addEventListener("click", () => addNotificationApp($("notificationAppPreset").value));
+async function addCustomNotificationApp() {
+  const input = $("notificationAppInput");
+  if (await addNotificationApp(input.value)) input.value = "";
+}
+$("addNotificationApp").addEventListener("click", addCustomNotificationApp);
+$("notificationAppInput").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") { event.preventDefault(); addCustomNotificationApp(); }
+});
+$("refreshNotificationStatus").addEventListener("click", () => refreshNotificationSettings(true));
+for (const [button, page] of [["openNotificationWindowsSettings", "notifications"], ["openNotificationAccessSettings", "access"]]) {
+  $(button).addEventListener("click", async () => {
+    try {
+      if (await api()?.open_notification_settings?.(page)) return;
+    } catch {}
+    announce("无法打开 Windows 设置");
+  });
+}
+window.__onNotificationSettingsChanged = () => {
+  if (state.activeTab === "notifications") refreshNotificationSettings();
+};
 
 /* ---------- TAB 2: Game Mode ---------- */
 function renderGameModeStatus() {
@@ -1758,7 +1986,6 @@ $("resetAllBtn").addEventListener("click", async () => {
     };
     state.customBgDataUrl = "";
   }
-  state.useDemoCover = false;
   hydrateAll();
   announce("已恢复出厂默认配置");
 });
@@ -1782,11 +2009,7 @@ window.__onMediaState = (snap) => {
   if (!snap) return;
   const keepCover = Boolean(snap.coverUnchanged && state.media && state.media.cover);
   state.media = { ...snap, cover: keepCover ? state.media.cover : (snap.cover || "") };
-  if (state.media.connected && state.media.title) {
-    state.useDemoCover = false;
-    renderCoverSamples();
-  }
-  sampleActiveCover();
+  syncCoverAndPreview();
 };
 
 window.__onSystemTheme = (theme) => {
@@ -1804,6 +2027,7 @@ window.__onGameMode = (payload) => {
     processName: payload.processName || "",
   };
   renderGameModeStatus();
+  if (state.activeTab === "notifications") renderNotificationSettings();
 };
 
 window.__onQuotasUpdate = (list) => {
@@ -1812,8 +2036,9 @@ window.__onQuotasUpdate = (list) => {
 };
 
 /* ---------- Hydrate & Bootstrap ---------- */
-function hydrateAll() {
+async function hydrateAll({ immediatePalette = false } = {}) {
   const c = state.config;
+  c.notifications = { ...DEFAULT_CONFIG.notifications, ...c.notifications };
   c.gameMode = normalizeGameModeConfig(c.gameMode);
   $("selAppearance").value = ["system", "dark", "light"].includes(c.appearanceMode) ? c.appearanceMode : "system";
   $("selPalette").value = ["plasma", "adaptive", "system"].includes(c.themeMode) ? c.themeMode : "plasma";
@@ -1825,23 +2050,52 @@ function hydrateAll() {
   $("chkGameAutoDetect").checked = Boolean(c.gameMode.autoDetectFullscreen);
   $("chkGameClickThrough").checked = Boolean(c.gameMode.clickThrough);
   renderGameModeStatus();
+  renderNotificationSettings();
   renderProcessList("includeProcList", "includeProcesses");
   renderProcessList("excludeProcList", "excludeProcesses");
   for (const r of document.querySelectorAll('input[name="backgroundMode"]')) {
     r.checked = r.value === c.bgImageMode;
   }
   buildOpticsControls();
-  renderCoverSamples();
-  sampleActiveCover();
   renderQuotaProviderList();
   applySidebarState(sidebarCollapsed, true);
   updateJsonPreview();
-  requestAnimationFrame(moveNavPill);
+  await syncCoverAndPreview({
+    immediatePalette,
+    awaitCover: immediatePalette && c.themeMode === "adaptive",
+  });
+  moveNavPill();
+}
+
+function finishInitialHydration() {
+  state.initialHydrated = true;
+  root.classList.remove("is-hydrating");
+  void root.offsetWidth;
+  moveNavPill();
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      root.classList.remove("no-transitions");
+    });
+  });
+}
+
+let standaloneFallbackTimer = null;
+
+async function hydrateStandalone() {
+  await hydrateAll({ immediatePalette: true });
+  finishInitialHydration();
 }
 
 async function bootstrap() {
   if (state.bootstrapStarted) return;
   state.bootstrapStarted = true;
+  if (standaloneFallbackTimer !== null) {
+    clearTimeout(standaloneFallbackTimer);
+    standaloneFallbackTimer = null;
+  }
+  if (state.initialHydrated) {
+    root.classList.add("no-transitions");
+  }
   const a = api();
   if (a && a.get_settings_payload) {
     root.dataset.host = "desktop";
@@ -1859,14 +2113,26 @@ async function bootstrap() {
       if (Array.isArray(p.cliPresets)) state.cliPresets = p.cliPresets;
     } catch {}
   }
-  hydrateAll();
+  await hydrateAll({ immediatePalette: true });
+  finishInitialHydration();
 }
 
 lightSystem.addEventListener("change", applyAppearanceVisuals);
 reducedMotion.addEventListener("change", applyAppearanceVisuals);
 
+const isDesktopHost =
+  root.dataset.host === "desktop" ||
+  Boolean(api()) ||
+  Boolean(window.chrome && window.chrome.webview);
+
 window.addEventListener("pywebviewready", bootstrap);
-if (api()) bootstrap();
-else {
-  hydrateAll();
+if (api()) {
+  bootstrap();
+} else if (isDesktopHost) {
+  standaloneFallbackTimer = setTimeout(() => {
+    standaloneFallbackTimer = null;
+    if (!state.bootstrapStarted) hydrateStandalone();
+  }, 1500);
+} else {
+  hydrateStandalone();
 }

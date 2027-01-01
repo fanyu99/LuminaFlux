@@ -475,6 +475,8 @@ def save_config(updates: dict[str, Any]) -> dict[str, Any]:
             except PermissionError:
                 time.sleep(0.03 * (attempt + 1))
                 if attempt == 3:
+                    if isinstance(updates, dict) and "notifications" in updates:
+                        raise
                     try:
                         with open(path, "w", encoding="utf-8") as f:
                             f.write(payload)

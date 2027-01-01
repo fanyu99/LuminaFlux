@@ -224,7 +224,7 @@
   }
 
   class LiquidGL {
-    constructor(canvas, shellEl) {
+    constructor(canvas, shellEl, options = {}) {
       this.canvas = canvas;
       this.shellEl = shellEl;
       this.gl = null;
@@ -265,7 +265,7 @@
       this._rafPending = false;
       this._frameId = null;
       this._visible = true;
-      this.paused = false;
+      this.paused = Boolean(options && options.startPaused);
       this.reducedMotion = false;
       this._contextLost = false;
       this._geometryDirty = true;
@@ -280,7 +280,7 @@
       this._init();
       this._bindResize();
       this._bindContextEvents();
-      this._requestFrame();
+      if (!this.paused) this._requestFrame();
     }
 
     _init() {
@@ -408,14 +408,34 @@
       }
     }
 
-    setPalette(palette) {
+    renderNow() {
+      if (!this._visible || this.paused || this._contextLost) return;
+      if (this._frameId !== null) {
+        cancelAnimationFrame(this._frameId);
+        this._frameId = null;
+        this._rafPending = false;
+      }
+      this.lastTime = performance.now();
+      this._frame(this.lastTime);
+    }
+
+    setPalette(palette, immediate = false) {
       if (!palette) return;
-      this.targetColors = {
+      const next = {
         base: cloneVec3(palette.base, PLASMA_PALETTE.base),
         primary: cloneVec3(palette.primary, PLASMA_PALETTE.primary),
         secondary: cloneVec3(palette.secondary, PLASMA_PALETTE.secondary),
         accent: cloneVec3(palette.accent, PLASMA_PALETTE.accent),
       };
+      this.targetColors = next;
+      if (immediate) {
+        this.currentColors = {
+          base: [...next.base],
+          primary: [...next.primary],
+          secondary: [...next.secondary],
+          accent: [...next.accent],
+        };
+      }
       this.invalidate();
     }
 

@@ -535,6 +535,28 @@
     };
   }
 
+  function persistActiveVisualSnapshot(palette, isDark) {
+    try {
+      const payload = {
+        isDark: Boolean(isDark),
+        appearanceMode: state.config.appearanceMode || "system",
+        themeMode: state.config.themeMode || "plasma",
+        palette: {
+          base: [...palette.base],
+          primary: [...palette.primary],
+          secondary: [...palette.secondary],
+          accent: [...palette.accent],
+        },
+        coverKey: state.extractedCoverKey || "",
+        coverColors: (state.coverPalette && state.coverPaletteLight)
+          ? { dark: state.coverPalette, light: state.coverPaletteLight }
+          : null,
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem("luminaflux.activeVisualState", JSON.stringify(payload));
+    } catch (_) {}
+  }
+
   function applyResolvedPalette(palette, _label, isDark = true) {
     const root = document.documentElement.style;
     const baseBytes = rgbNormToBytes(palette.base);
@@ -553,6 +575,7 @@
     document.body.classList.toggle("theme-light", !isDark);
     document.documentElement.dataset.theme = isDark ? "dark" : "light";
 
+    persistActiveVisualSnapshot(palette, isDark);
     liquid.setPalette(palette);
   }
 
@@ -3455,7 +3478,15 @@
       }
 
       if (res && typeof res === "object" && (res.ok === false || (validAction === "open" && res.activated === false))) {
-        showToast(`未能激活「${appName}」主窗口`);
+        const hint = {
+          access_denied: "Windows 拒绝唤起，请从托盘打开，或以相同权限运行两个程序。",
+          foreground_denied: "窗口已恢复，请从任务栏切换。",
+          window_not_found: "请从托盘或开始菜单打开应用。",
+          app_not_running: "请从开始菜单打开应用。",
+          window_ambiguous: "无法确认主窗口，请从任务栏或托盘打开。",
+          restore_failed: "窗口未恢复，请从托盘打开应用。",
+        }[res.error];
+        showToast(typeof hint === "string" ? `「${appName}」${hint}` : `未能激活「${appName}」主窗口`);
       } else if (validAction === "open") {
         showToast(`已打开「${appName}」主窗口`);
       } else if (validAction === "dismiss") {
