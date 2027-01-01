@@ -303,21 +303,27 @@ class FluidCloudApp:
     def _on_media_state(self, snapshot: dict[str, Any]) -> bool:
         delivered = self._push_js("__onMediaState", snapshot)
         self._push_settings_js("__onMediaState", snapshot)
+        self._sync_lyrics(snapshot)
+        return delivered
+
+    def _sync_lyrics(self, snapshot: dict[str, Any]) -> None:
         title = (snapshot.get("title") or "").strip()
         artist = (snapshot.get("artist") or "").strip()
         album = (snapshot.get("album") or "").strip()
+        app_id = snapshot.get("appId") or ""
         if not title:
-            return delivered
-        key = make_track_key(title, artist, album)
-        if key != self._last_lyric_key:
-            self._last_lyric_key = key
-            cached = self.lyrics_service.get_cached(title, artist, album)
-            if cached:
-                self._last_lyrics = cached
-                self._push_js("__onLyricsUpdate", cached)
-            else:
-                self.lyrics_service.fetch_async(title, artist, album, self._on_lyrics_loaded)
-        return delivered
+            self._last_lyric_key = ""
+            self._last_lyrics = {"key": "", "source": "none", "lines": []}
+            return
+        key = make_track_key(title, artist, album, app_id=app_id)
+        if key == self._last_lyric_key:
+            return
+        self._last_lyric_key = key
+        self._last_lyrics = {"key": key, "source": "loading", "lines": []}
+        self.lyrics_service.fetch_async(
+            title, artist, album, self._on_lyrics_loaded,
+            app_id=app_id, duration=snapshot.get("duration") or 0.0,
+        )
 
     def _on_lyrics_loaded(self, payload: dict[str, Any]) -> None:
         if payload.get("key") == self._last_lyric_key:
@@ -826,16 +832,7 @@ class FluidCloudApp:
     # =========================================================================
     def get_initial_payload(self) -> dict[str, Any]:
         snap = self.smtc.get_snapshot(include_cover=True)
-        title = (snap.get("title") or "").strip()
-        artist = (snap.get("artist") or "").strip()
-        if title:
-            key = make_track_key(title, artist, snap.get("album") or "")
-            self._last_lyric_key = key
-            cached = self.lyrics_service.get_cached(title, artist, snap.get("album") or "")
-            if cached:
-                self._last_lyrics = cached
-            else:
-                self.lyrics_service.fetch_async(title, artist, snap.get("album") or "", self._on_lyrics_loaded)
+        self._sync_lyrics(snap)
         rect = get_window_rect(self.hwnd) if self.hwnd else (0, 8, INITIAL_PILL_W, INITIAL_PILL_H)
         return {
             "visible": self.visible,

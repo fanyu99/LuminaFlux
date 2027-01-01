@@ -38,6 +38,19 @@
 
 使用 400 首、每首 120 行的生成歌词，通过真实缓存加载流程测量 Python 分配内存。结果仅表示这组测试数据下的歌词缓存分配，整应用占用请查看窗口对照结果。
 
+### QQ 音乐 50 首在线验收
+
+测试从 QQ 音乐本地歌词缓存的文件名提取歌名、歌手、专辑和时长，缓存正文保持只读，不解密或改写。测试随后使用发布版 QQ 音乐查询流程逐首请求歌曲 ID 和同步歌词，检查 50 首全部返回带时间戳的歌词，时间戳递增且没有明显超过歌曲时长。该在线测试只在显式允许未确认授权适配器时运行。
+
+```powershell
+$env:RUN_LYRICS_50_ACCEPTANCE = "1"
+$env:LUMINAFLUX_ALLOW_UNOFFICIAL_PROVIDERS = "1"
+$env:LUMINAFLUX_LYRICS_PROVIDERS = "qqmusic,lrclib"
+& .\.venv\Scripts\python.exe -B -m unittest -v performance_tests.test_lyrics_cache.LyricsSearchTests.test_qq_music_cache_has_50_queryable_synced_lyrics
+```
+
+可以通过 `QQ_MUSIC_LYRIC_CACHE_DIR` 指定另一份 QQ 音乐歌词缓存目录。该验收会遵守 QQ 音乐来源的单请求间隔，遇到限流时停止继续请求并由测试报告失败。
+
 ## 结果位置
 
 - baseline/ 保存基线源码快照。

@@ -1,16 +1,18 @@
 """Fetch synced lyrics from QQ Music, LRCLIB, and NetEase with a local cache."""
 from __future__ import annotations
 
+import base64
 from collections import OrderedDict
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
 import json
 import os
 import re
 import threading
-from time import monotonic
+import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -18,25 +20,26 @@ from typing import Any, Callable
 from backend.config import get_app_data_dir
 
 _LYRIC_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="LyricSrc")
+_APP_USER_AGENT = "LuminaFlux/1.0 (+https://github.com/fanyu99/LuminaFlux)"
+_PROVIDER_MIN_INTERVAL = {
+    "qqmusic": 1.0,
+    "netease": 1.0,
+    "lrclib": 1.0,
+}
+_KNOWN_PROVIDERS = ("lrclib", "qqmusic", "netease")
 
 _TIME_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 _OFFSET_RE = re.compile(r"\[offset:\s*([+-]?\d+)\s*\]", re.IGNORECASE)
 _META_TAG_RE = re.compile(r"^\s*\[(?:ti|ar|al|by|offset|re|ve|length|id):.*\]\s*$", re.IGNORECASE)
-_CLEAN_SUFFIX_RE = re.compile(
-    r"\s*[\(\[（【][^)\]）】]*(?:live|版|伴奏|纯音乐|sq|hq|母带|flac|remix|cover|dj|instrumental|remaster)[^)\]）】]*[\)\]）】]",
-    re.IGNORECASE,
-)
+_ARTIST_SEPARATOR_RE = re.compile(r"[/,，、&＆+;；]|\b(?:feat|ft)\.?\b", re.IGNORECASE)
 
 
-def make_track_key(title: str, artist: str = "", album: str = "") -> str:
+def make_track_key(title: str, artist: str = "", album: str = "", *, app_id: str = "") -> str:
     parts = [(title or "").strip(), (artist or "").strip()]
     if (album or "").strip():
         parts.append((album or "").strip())
-    return "|".join(parts)
-
-
-def _clean_text(s: str) -> str:
-    return _CLEAN_SUFFIX_RE.sub("", (s or "").strip()).strip()
+    key = "|".join(parts)
+    return f"{app_id}\x1f{key}" if app_id else key
 
 
 def _normalize_match(s: str) -> str:
@@ -46,45 +49,92 @@ def _normalize_match(s: str) -> str:
 
 
 def _artist_parts(artist: str) -> list[str]:
-    cleaned = _clean_text(artist)
-    parts = re.split(r"[/,，、&＆+;；]|\b(?:feat|ft)\.?\b", cleaned, flags=re.IGNORECASE)
-    return [_normalize_match(part) for part in parts if _normalize_match(part)]
+    return [_normalize_match(part) for part in _ARTIST_SEPARATOR_RE.split(artist) if part.strip()]
+
+
+def _primary_artist(artist: str) -> str:
+    return _ARTIST_SEPARATOR_RE.split(artist, maxsplit=1)[0].strip()
 
 
 def _artist_matches(requested_artist: str, candidate_artist: str) -> bool:
+    requested = _normalize_match(requested_artist)
+    candidate = _normalize_match(candidate_artist)
+    if not requested:
+        return True
+    if not candidate:
+        return False
+    if requested == candidate:
+        return True
     requested_parts = _artist_parts(requested_artist)
     candidate_parts = _artist_parts(candidate_artist)
-    if not requested_parts:
+    if any(requested_part == candidate_part for requested_part in requested_parts for candidate_part in candidate_parts):
         return True
-    if not candidate_parts:
-        return False
-    return requested_parts[0] in candidate_parts
+    return any(
+        len(candidate_part) >= 4 and requested.startswith(candidate_part)
+        for candidate_part in candidate_parts
+        if candidate_part
+    )
 
 
-def _candidate_matches(
-    title: str,
-    artist: str,
-    album: str,
-    candidate_title: str,
-    candidate_artist: str,
-    candidate_album: str = "",
-) -> bool:
-    requested_title = _normalize_match(_clean_text(title))
-    matched_title = _normalize_match(_clean_text(candidate_title))
-    if not requested_title or requested_title != matched_title:
-        return False
-    if album and candidate_album:
-        requested_album = _normalize_match(_clean_text(album))
-        matched_album = _normalize_match(_clean_text(candidate_album))
-        if not requested_album or requested_album != matched_album:
-            return False
-    if artist:
-        return _artist_matches(artist, candidate_artist)
-    return True
+def _source_for_app(app_id: str) -> str:
+    name = app_id.lower()
+    if "qqmusic" in name:
+        return "qqmusic"
+    if "cloudmusic" in name:
+        return "netease"
+    return "lrclib"
+
+
+def _configured_providers() -> tuple[str, ...]:
+    raw = os.environ.get("LUMINAFLUX_LYRICS_PROVIDERS", "lrclib")
+    configured = tuple(dict.fromkeys(name.strip().lower() for name in raw.split(",")))
+    allow_unofficial = os.environ.get("LUMINAFLUX_ALLOW_UNOFFICIAL_PROVIDERS") == "1"
+    return tuple(
+        name for name in configured
+        if name in _KNOWN_PROVIDERS
+        and (name == "lrclib" or allow_unofficial)
+    )
+
+
+class ProviderHTTPError(RuntimeError):
+    def __init__(self, provider: str, status: int, retry_after: float | None = None) -> None:
+        super().__init__(f"{provider} returned HTTP {status}")
+        self.provider = provider
+        self.status = status
+        self.retry_after = retry_after
+
+
+class ProviderBackoff:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_request_at = {name: 0.0 for name in _PROVIDER_MIN_INTERVAL}
+        self._blocked_until = {name: 0.0 for name in _PROVIDER_MIN_INTERVAL}
+
+    def wait_for_slot(self, provider: str) -> None:
+        with self._lock:
+            now = time.monotonic()
+            wait_for = max(
+                0.0,
+                self._next_request_at.get(provider, 0.0) - now,
+                self._blocked_until.get(provider, 0.0) - now,
+            )
+            self._next_request_at[provider] = now + wait_for + _PROVIDER_MIN_INTERVAL.get(provider, 1.0)
+        if wait_for > 0:
+            time.sleep(wait_for)
+
+    def block(self, provider: str, seconds: float) -> None:
+        with self._lock:
+            self._blocked_until[provider] = max(
+                self._blocked_until.get(provider, 0.0),
+                time.monotonic() + max(1.0, seconds),
+            )
+
+
+_PROVIDER_BACKOFF = ProviderBackoff()
 
 
 def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:
-    if not lrc_text:
+    if not isinstance(lrc_text, str) or not lrc_text:
         return []
     text = html.unescape(lrc_text).replace("\r\n", "\n").replace("\r", "\n")
 
@@ -122,13 +172,40 @@ def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:
 
 
 def _http_get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 3.0) -> Any:
-    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    hdrs = {"User-Agent": _APP_USER_AGENT, "Accept": "application/json"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", errors="ignore")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+    except urllib.error.HTTPError:
+        raise
     return json.loads(raw)
+
+
+def _provider_get_json(
+    provider: str,
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 3.0,
+) -> Any:
+    _PROVIDER_BACKOFF.wait_for_slot(provider)
+    try:
+        return _http_get_json(url, headers=headers, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        retry_after = None
+        raw_retry_after = error.headers.get("Retry-After") if error.headers else None
+        if raw_retry_after:
+            try:
+                retry_after = float(raw_retry_after)
+            except ValueError:
+                retry_after = None
+        if error.code in {401, 403}:
+            _PROVIDER_BACKOFF.block(provider, 300.0)
+        elif error.code == 429:
+            _PROVIDER_BACKOFF.block(provider, retry_after or 60.0)
+        raise ProviderHTTPError(provider, error.code, retry_after) from error
 
 
 def _rank_matching_songs(
@@ -136,42 +213,48 @@ def _rank_matching_songs(
     artist: str,
     album: str,
     songs: list[dict[str, Any]],
-    metadata: Callable[[dict[str, Any]], tuple[str, str, str]],
+    metadata: Callable[[dict[str, Any]], tuple[str, str, str, float]],
+    duration: float,
 ) -> list[dict[str, Any]]:
     requested_title = _normalize_match(title)
-    requested_artist = _normalize_match(artist)
-    requested_album = _normalize_match(_clean_text(album))
+    requested_artists = _artist_parts(artist)
+    requested_album = _normalize_match(album)
     ranked = []
     for song in songs:
-        song_title, song_artist, song_album = metadata(song)
-        if not _candidate_matches(title, artist, "", song_title, song_artist):
+        song_title, song_artist, song_album, song_duration = metadata(song)
+        if not requested_title or requested_title != _normalize_match(song_title):
             continue
-        same_title = requested_title == _normalize_match(song_title)
-        same_album = bool(requested_album and requested_album == _normalize_match(_clean_text(song_album)))
-        # Reissues and localized album names can differ. For those, require the full title.
-        if album and song_album and not same_album and not same_title:
+        if requested_artists and not _artist_matches(artist, song_artist):
             continue
-        same_artist = requested_artist == _normalize_match(song_artist)
-        ranked.append(((same_title, same_album, same_artist), song))
+        difference = abs(duration - song_duration) if duration > 0 and song_duration > 0 else None
+        if difference is not None and difference > max(3.0, duration * 0.02):
+            continue
+        same_album = bool(requested_album and requested_album == _normalize_match(song_album))
+        same_artists = _normalize_match(artist) == _normalize_match(song_artist)
+        duration_score = -difference if difference is not None else float("-inf")
+        ranked.append(((same_album, same_artists, duration_score), song))
     ranked.sort(key=lambda item: item[0], reverse=True)
     return [song for _, song in ranked]
 
 
-def _fetch_from_qq(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
-    primary_artist = _clean_text(artist).split("/")[0].strip()
-    cleaned = f"{_clean_text(title)} {primary_artist}".strip()
-    raw = f"{title} {artist}".strip()
-    queries: list[str] = []
-    for q_str in (cleaned, raw, title.strip()):
-        if q_str and q_str not in queries:
-            queries.append(q_str)
+def _parse_qq_lyric(value: str) -> list[dict[str, Any]]:
+    if not isinstance(value, str) or not value:
+        return []
+    try:
+        value = base64.b64decode(value, validate=True).decode("utf-8-sig")
+    except ValueError:
+        pass  # Some responses already contain plain LRC.
+    return parse_lrc(value)
 
-    headers = {"Referer": "https://y.qq.com/"}
+
+def _fetch_from_qq(title: str, artist: str, album: str = "", duration: float = 0.0) -> list[dict[str, Any]]:
+    queries = dict.fromkeys((f"{title} {_primary_artist(artist)}".strip(), title))
+    headers = {"Referer": "https://y.qq.com/portal/player.html"}
     checked_mids: set[str] = set()
     for query in queries:
         try:
-            q = urllib.parse.urlencode({"w": query, "format": "json", "n": 5, "p": 1})
-            data = _http_get_json(f"https://c.y.qq.com/soso/fcgi-bin/client_search_cp?{q}", headers=headers)
+            q = urllib.parse.urlencode({"w": query, "format": "json", "n": 10, "p": 1})
+            data = _provider_get_json("qqmusic", f"https://c.y.qq.com/soso/fcgi-bin/client_search_cp?{q}", headers=headers)
             songs = data.get("data", {}).get("song", {}).get("list") or []
         except Exception:
             continue
@@ -179,16 +262,21 @@ def _fetch_from_qq(title: str, artist: str, album: str = "") -> list[dict[str, A
             song.get("songname") or "",
             "/".join(singer.get("name") or "" for singer in song.get("singer") or []),
             song.get("albumname") or "",
-        ))
+            song.get("interval") or 0,
+        ), duration)
         for song in ranked:
             mid = song.get("songmid")
             if not mid or mid in checked_mids:
                 continue
             checked_mids.add(mid)
             try:
-                lurl = f"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={urllib.parse.quote(mid)}&format=json&nobase64=1"
-                ldata = _http_get_json(lurl, headers=headers)
-                lines = parse_lrc(ldata.get("lyric", ""))
+                # OpenLyrics requests QQ's Base64-encoded UTF-8 LRC by songmid.
+                params = urllib.parse.urlencode({
+                    "songmid": mid, "g_tk": 5381, "format": "json", "inCharset": "utf-8", "outCharset": "utf-8",
+                })
+                lurl = f"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?{params}"
+                ldata = _provider_get_json("qqmusic", lurl, headers=headers)
+                lines = _parse_qq_lyric(ldata.get("lyric", ""))
                 if lines:
                     return lines
             except Exception:
@@ -196,15 +284,26 @@ def _fetch_from_qq(title: str, artist: str, album: str = "") -> list[dict[str, A
     return []
 
 
-def _fetch_from_lrclib(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
+def _fetch_from_lrclib(title: str, artist: str, album: str = "", duration: float = 0.0) -> list[dict[str, Any]]:
+    headers = {"User-Agent": "LuminaFlux/1.0"}
+    params = {"track_name": title, "artist_name": artist}
+    if artist and album and duration > 0:
+        exact_query = urllib.parse.urlencode({**params, "album_name": album, "duration": round(duration)})
+        try:
+            item = _provider_get_json("lrclib", f"https://lrclib.net/api/get-cached?{exact_query}", headers=headers)
+            lines = parse_lrc(item.get("syncedLyrics"))
+            if lines:
+                return lines
+        except (OSError, ValueError, AttributeError):
+            pass
+
     try:
-        params = {"track_name": _clean_text(title) or title}
-        if artist:
-            params["artist_name"] = _clean_text(artist).split("/")[0].strip()
+        params["artist_name"] = _primary_artist(artist)
         q = urllib.parse.urlencode(params)
-        items = _http_get_json(
+        items = _provider_get_json(
+            "lrclib",
             f"https://lrclib.net/api/search?{q}",
-            headers={"User-Agent": "LuminaFlux/1.0"},
+            headers=headers,
         )
         if not isinstance(items, list):
             return []
@@ -212,7 +311,8 @@ def _fetch_from_lrclib(title: str, artist: str, album: str = "") -> list[dict[st
             item.get("trackName") or "",
             item.get("artistName") or "",
             item.get("albumName") or "",
-        ))
+            item.get("duration") or 0,
+        ), duration)
         for item in ranked:
             lines = parse_lrc(item.get("syncedLyrics") or "")
             if lines:
@@ -222,12 +322,12 @@ def _fetch_from_lrclib(title: str, artist: str, album: str = "") -> list[dict[st
     return []
 
 
-def _fetch_from_netease(title: str, artist: str, album: str = "") -> list[dict[str, Any]]:
+def _fetch_from_netease(title: str, artist: str, album: str = "", duration: float = 0.0) -> list[dict[str, Any]]:
     try:
-        query = f"{_clean_text(title) or title} {_clean_text(artist).split('/')[0]}".strip()
+        query = f"{title} {_primary_artist(artist)}".strip()
         q = urllib.parse.urlencode({"s": query, "type": 1, "limit": 5})
         headers = {"Referer": "https://music.163.com/"}
-        data = _http_get_json(f"https://music.163.com/api/search/get/web?{q}", headers=headers)
+        data = _provider_get_json("netease", f"https://music.163.com/api/search/get/web?{q}", headers=headers)
         songs = data.get("result", {}).get("songs") or []
     except Exception:
         return []
@@ -235,14 +335,16 @@ def _fetch_from_netease(title: str, artist: str, album: str = "") -> list[dict[s
         song.get("name") or "",
         "/".join(singer.get("name") or "" for singer in song.get("artists") or []),
         (song.get("album") or {}).get("name") or "",
-    ))
+        (song.get("duration") or 0) / 1000,
+    ), duration)
     for song in ranked:
         sid = song.get("id")
         if not sid:
             continue
         try:
-            ldata = _http_get_json(
-                f"https://music.163.com/api/song/lyric?id={sid}&lv=1&kv=1&tv=-1",
+            ldata = _provider_get_json(
+                "netease",
+                f"https://music.163.com/api/song/lyric?id={sid}&lv=-1&kv=-1&tv=-1&os=pc",
                 headers=headers,
             )
             lines = parse_lrc(ldata.get("lrc", {}).get("lyric", ""))
@@ -260,7 +362,6 @@ class LyricsService:
         self._cache_dir = os.path.join(get_app_data_dir(), "lyrics_cache")
         os.makedirs(self._cache_dir, exist_ok=True)
         self._memory_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._memory_aliases: dict[str, str] = {}
         self._inflight: set[str] = set()
         self._lock = threading.Lock()
 
@@ -268,109 +369,108 @@ class LyricsService:
         digest = hashlib.sha1(key.lower().encode("utf-8", errors="ignore")).hexdigest()
         return os.path.join(self._cache_dir, f"{digest}.json")
 
-    def _norm_key(self, title: str, artist: str = "", album: str = "") -> str:
-        return make_track_key(
-            _clean_text(title),
-            _clean_text(artist).split("/")[0].strip(),
-            _clean_text(album),
-        )
-
-    def _remember(self, key: str, norm_key: str, payload: dict[str, Any]) -> None:
-        """Insert one song while holding _lock; aliases never retain lyrics payloads."""
+    def _remember(self, key: str, payload: dict[str, Any]) -> None:
         self._memory_cache[key] = payload
         self._memory_cache.move_to_end(key)
-        self._memory_aliases = {
-            alias: owner for alias, owner in self._memory_aliases.items() if owner != key
-        }
-        if payload.get("lines") and norm_key != key:
-            self._memory_aliases[norm_key] = key
         while len(self._memory_cache) > self.MEMORY_CACHE_LIMIT:
-            evicted_key, _ = self._memory_cache.popitem(last=False)
-            self._memory_aliases = {
-                alias: owner for alias, owner in self._memory_aliases.items() if owner != evicted_key
-            }
+            self._memory_cache.popitem(last=False)
 
-    def get_cached(self, title: str, artist: str = "", album: str = "") -> dict[str, Any] | None:
-        key = make_track_key(title, artist, album)
-        if not title:
+    def get_cached(self, title: str, artist: str = "", album: str = "", *, app_id: str = "") -> dict[str, Any] | None:
+        if not title.strip():
             return None
-        norm_key = self._norm_key(title, artist, album)
-        candidates = [key] if norm_key == key else [key, norm_key]
+        key = make_track_key(title, artist, album, app_id=app_id)
         with self._lock:
-            for ck in candidates:
-                owner = ck if ck in self._memory_cache else self._memory_aliases.get(ck)
-                if owner in self._memory_cache:
-                    hit = self._memory_cache[owner]
-                    self._memory_cache.move_to_end(owner)
-                    return hit if hit.get("key") == key else {**hit, "key": key}
-        for ck in candidates:
-            path = self._cache_file(ck)
-            if os.path.isfile(path):
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        payload = json.load(f)
-                    if isinstance(payload, dict) and payload.get("lines"):
-                        if album and not payload.get("album"):
-                            continue
-                        if album and payload.get("album") and not _candidate_matches(
-                            title,
-                            artist,
-                            album,
-                            payload.get("title", ""),
-                            payload.get("artist", ""),
-                            payload.get("album", ""),
-                        ):
-                            continue
-                        norm_payload = {**payload, "key": key}
-                        with self._lock:
-                            self._remember(key, norm_key, norm_payload)
-                        return norm_payload
-                except Exception:
-                    pass
+            hit = self._memory_cache.get(key)
+            if hit is not None:
+                self._memory_cache.move_to_end(key)
+                return hit
+
+        legacy_key = make_track_key(title, artist, album)
+        candidates = (key, legacy_key) if app_id else (key,)
+        for candidate in candidates:
+            try:
+                with open(self._cache_file(candidate), "r", encoding="utf-8") as cache_file:
+                    payload = json.load(cache_file)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(payload, dict) or not payload.get("lines"):
+                continue
+            fields = [payload.get(name, "") for name in ("title", "artist", "album")]
+            if not all(isinstance(field, str) for field in fields):
+                continue
+            stored_track = make_track_key(*fields)
+            if stored_track.lower() != legacy_key.lower():
+                continue
+            if candidate != key and payload.get("source") != _source_for_app(app_id):
+                continue
+            payload = {**payload, "key": key}
+            with self._lock:
+                self._remember(key, payload)
+            return payload
         return None
 
-    def fetch_sync(self, title: str, artist: str = "", album: str = "") -> dict[str, Any]:
-        key = make_track_key(title, artist, album)
+    def fetch_sync(
+        self,
+        title: str,
+        artist: str = "",
+        album: str = "",
+        *,
+        app_id: str = "",
+        duration: float = 0.0,
+        local_lrc_path: str = "",
+    ) -> dict[str, Any]:
+        key = make_track_key(title, artist, album, app_id=app_id)
         if not title.strip():
             return {"key": key, "title": title, "artist": artist, "source": "none", "lines": []}
 
-        cached = self.get_cached(title, artist, album)
-        if cached and cached.get("lines"):
+        if local_lrc_path:
+            try:
+                with open(local_lrc_path, "r", encoding="utf-8-sig") as lyric_file:
+                    local_lines = parse_lrc(lyric_file.read())
+                if local_lines:
+                    return {
+                        "key": key,
+                        "title": title,
+                        "artist": artist,
+                        "album": album,
+                        "source": "local",
+                        "lines": local_lines,
+                    }
+            except (OSError, UnicodeError):
+                pass
+
+        cached = self.get_cached(title, artist, album, app_id=app_id)
+        if cached is not None:
             return cached
 
-        # Race QQ Music, NetEase, and LRCLIB in parallel; return the first non-empty hit
-        # without waiting for slower providers.
-        providers = (
-            ("qqmusic", _fetch_from_qq),
-            ("netease", _fetch_from_netease),
-            ("lrclib", _fetch_from_lrclib),
-        )
-        future_map = {_LYRIC_EXECUTOR.submit(fn, title, artist, album): name for name, fn in providers}
-        pending = set(future_map.keys())
+        providers = {
+            "lrclib": _fetch_from_lrclib,
+            "qqmusic": _fetch_from_qq,
+            "netease": _fetch_from_netease,
+        }
+        enabled_providers = _configured_providers()
+        if not enabled_providers:
+            enabled_providers = ("lrclib",)
+        preferred_source = _source_for_app(app_id)
+        priority = tuple(dict.fromkeys(
+            name for name in (preferred_source, *enabled_providers) if name in enabled_providers
+        ))
         source = "none"
         lines: list[dict[str, Any]] = []
-        deadline = monotonic() + 4.5
-
-        while pending:
-            remaining = deadline - monotonic()
+        deadline = time.monotonic() + 4.5
+        for name in priority:
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
-            if not done:
-                break
-            for fut in done:
-                try:
-                    res = fut.result()
-                except Exception:
-                    res = []
-                if res:
-                    lines = res
-                    source = future_map[fut]
-                    break
+            request = _LYRIC_EXECUTOR.submit(providers[name], title, artist, album, duration)
+            try:
+                lines = request.result(timeout=remaining)
+            except Exception:
+                request.cancel()
+                continue
             if lines:
+                source = name
                 break
-        for fut in pending:
-            fut.cancel()
 
         payload = {
             "key": key,
@@ -382,15 +482,13 @@ class LyricsService:
         }
         # Cache hits only, so revisiting a track can retry a transient search failure.
         if lines:
-            norm_key = self._norm_key(title, artist, album)
             with self._lock:
-                self._remember(key, norm_key, payload)
-            for ck in {key, norm_key}:
-                try:
-                    with open(self._cache_file(ck), "w", encoding="utf-8") as f:
-                        json.dump({**payload, "key": ck}, f, ensure_ascii=False)
-                except Exception:
-                    pass
+                self._remember(key, payload)
+            try:
+                with open(self._cache_file(key), "w", encoding="utf-8") as cache_file:
+                    json.dump(payload, cache_file, ensure_ascii=False)
+            except OSError:
+                pass
         return payload
 
     def fetch_async(
@@ -399,15 +497,14 @@ class LyricsService:
         artist: str,
         album: str,
         callback: Callable[[dict[str, Any]], None],
+        *,
+        app_id: str = "",
+        duration: float = 0.0,
+        local_lrc_path: str = "",
     ) -> None:
-        key = make_track_key(title, artist, album)
+        key = make_track_key(title, artist, album, app_id=app_id)
         if not title.strip():
             callback({"key": key, "title": title, "artist": artist, "source": "none", "lines": []})
-            return
-
-        cached = self.get_cached(title, artist, album)
-        if cached and cached.get("lines"):
-            callback(cached)
             return
 
         with self._lock:
@@ -417,7 +514,14 @@ class LyricsService:
 
         def _worker() -> None:
             try:
-                result = self.fetch_sync(title, artist, album)
+                result = self.fetch_sync(
+                    title,
+                    artist,
+                    album,
+                    app_id=app_id,
+                    duration=duration,
+                    local_lrc_path=local_lrc_path,
+                )
                 callback(result)
             finally:
                 with self._lock:
