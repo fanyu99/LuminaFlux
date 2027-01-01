@@ -1378,11 +1378,10 @@
     liquid.setParams({ isPlaying });
   }
 
-  function lyricTrackKey({ title, artist, album, appId }) {
+  function lyricTrackKey({ title, artist, album }) {
     const parts = [(title || "").trim(), (artist || "").trim()];
     if (album && album.trim()) parts.push(album.trim());
-    const key = parts.join("|");
-    return appId ? `${appId}\u001f${key}` : key;
+    return parts.join("|");
   }
 
   function applyMediaState(snap) {
