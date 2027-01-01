@@ -23,7 +23,7 @@
   --ease-liquid: cubic-bezier(0.22, 1, 0.36, 1);
   --morph-duration: 650ms;
   --mood-duration: 0.75s;
-  --pad: 20px;
+  --pad: 24px;
   --float-amp: 7px;
   /* Quota ring reference tokens */
   --ink: #ffffff;
@@ -35,6 +35,13 @@
   --flow-duration: 12s;
   --ui: 300ms;
   --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  /* Notification capsule tokens */
+  --notif-rgb: 18, 183, 245;
+  --notif-sec-rgb: 122, 46, 255;
+  --notif-btn-top: #006FC2;
+  --notif-btn-bottom: #00579E;
+  --easing-deliberate: cubic-bezier(0.18, 0.92, 0.28, 1);
+  --sheen-duration: 850ms;
 }
 
 body.theme-light,
@@ -71,6 +78,22 @@ html, body {
   overflow: hidden;
   font-family: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--text-main);
+}
+
+html.demo-stage body {
+  background:
+    radial-gradient(62% 58% at 18% 18%, rgba(10, 217, 250, 0.16), transparent 68%),
+    radial-gradient(56% 52% at 84% 22%, rgba(235, 46, 224, 0.16), transparent 66%),
+    radial-gradient(70% 60% at 50% 88%, rgba(122, 46, 255, 0.14), transparent 70%),
+    linear-gradient(160deg, #05060f 0%, #0b0d1b 52%, #070812 100%) !important;
+}
+
+html.demo-stage body.theme-light {
+  background:
+    radial-gradient(60% 54% at 16% 18%, rgba(255, 138, 180, 0.34), transparent 66%),
+    radial-gradient(58% 50% at 85% 20%, rgba(184, 208, 255, 0.42), transparent 66%),
+    radial-gradient(64% 58% at 52% 85%, rgba(214, 181, 255, 0.34), transparent 70%),
+    linear-gradient(160deg, #fff3f8 0%, #f7f3ff 52%, #eef6ff 100%) !important;
 }
 
 #stage,
@@ -178,8 +201,8 @@ html.app-hidden *::after {
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: transparent;
   box-shadow:
-    0 8px 18px -6px rgba(0, 0, 0, 0.58),
-    0 0 18px -4px rgba(var(--accent-1-rgb), 0.30),
+    0 6px 14px -5px rgba(0, 0, 0, 0.56),
+    0 0 14px -4px rgba(var(--accent-1-rgb), 0.30),
     inset 0 1px 1.2px rgba(255, 255, 255, 0.58),
     inset 0 -1px 1.4px rgba(255, 255, 255, 0.18),
     inset 0 0 22px rgba(var(--accent-2-rgb), 0.16);
@@ -190,7 +213,7 @@ html.app-hidden *::after {
   transition: border-radius var(--morph-duration) var(--ease-liquid), box-shadow 0.45s ease;
 }
 .liquid-cloud.is-morphing {
-  overflow: hidden;
+  overflow: hidden !important;
   transition:
     width var(--morph-duration) var(--ease-liquid),
     height var(--morph-duration) var(--ease-liquid),
@@ -200,14 +223,15 @@ html.app-hidden *::after {
     box-shadow 0.45s ease;
 }
 .liquid-cloud.is-morph-init {
+  overflow: hidden !important;
   transition: none !important;
 }
 body.theme-light .liquid-cloud {
   border-color: rgba(255, 255, 255, 0.42);
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.55);
   box-shadow:
-    0 8px 18px -6px rgba(15, 23, 42, 0.24),
-    0 0 16px -4px rgba(var(--accent-1-rgb), 0.24),
+    0 6px 14px -5px rgba(15, 23, 42, 0.24),
+    0 0 14px -4px rgba(var(--accent-1-rgb), 0.24),
     inset 0 1.2px 1.2px rgba(255, 255, 255, 0.72),
     inset 0 -1px 1.2px rgba(var(--accent-2-rgb), 0.18);
 }
@@ -252,6 +276,55 @@ body.theme-light .liquid-cloud {
 }
 .liquid-cloud.game-mode .bubble-pulse-ring {
   opacity: 0 !important;
+}
+.liquid-cloud.game-mode #glCanvas {
+  opacity: 0;
+}
+.liquid-cloud.mode-notify {
+  width: 362px;
+  height: 62px;
+  border-radius: 31px;
+  cursor: default;
+  box-shadow:
+    0 6px 14px -5px rgba(0, 0, 0, 0.54),
+    0 0 14px -4px rgba(var(--notif-rgb), calc(0.36 * var(--glass-rim))),
+    0 0 0 1px rgba(var(--notif-rgb), calc(0.46 * var(--glass-rim))),
+    inset 0 1.2px 1.2px rgba(255, 255, 255, calc(0.52 * var(--glass-rim))),
+    inset 0 -1px 1.4px rgba(var(--notif-rgb), 0.22);
+}
+.liquid-cloud.mode-notify.pulse-flash {
+  box-shadow:
+    0 6px 14px -5px rgba(0, 0, 0, 0.56),
+    0 0 16px -4px rgba(var(--notif-rgb), calc(0.54 * var(--glass-rim))),
+    0 0 0 1.2px rgba(var(--notif-rgb), calc(0.68 * var(--glass-rim))),
+    inset 0 1.4px 1.4px rgba(255, 255, 255, calc(0.64 * var(--glass-rim))),
+    inset 0 -1px 1.6px rgba(var(--notif-rgb), 0.28);
+}
+.liquid-cloud.mode-notify:active { cursor: default; }
+.liquid-cloud.is-morphing.mode-notify {
+  transition:
+    width var(--morph-duration) var(--easing-deliberate),
+    height var(--morph-duration) var(--easing-deliberate),
+    border-radius var(--morph-duration) var(--easing-deliberate),
+    left var(--morph-duration) var(--easing-deliberate),
+    top var(--morph-duration) var(--easing-deliberate),
+    box-shadow 0.45s ease;
+}
+body.theme-light .liquid-cloud.mode-notify {
+  box-shadow:
+    0 6px 14px -5px rgba(97, 48, 79, 0.22),
+    0 0 14px -4px rgba(var(--notif-rgb), 0.28),
+    0 0 0 1px rgba(var(--notif-rgb), 0.42),
+    inset 0 1.4px 1.4px rgba(255, 255, 255, 0.90),
+    inset 0 -1px 1.2px rgba(var(--notif-rgb), 0.16);
+}
+body.theme-light .liquid-cloud.mode-notify.pulse-flash {
+  box-shadow:
+    0 6px 14px -5px rgba(97, 48, 79, 0.24),
+    0 0 16px -4px rgba(var(--notif-rgb), 0.42),
+    0 0 0 1.2px rgba(var(--notif-rgb), 0.60),
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.96),
+    inset 0 -1px 1.4px rgba(var(--notif-rgb), 0.24);
 }
 
 .drag-handle {
@@ -320,6 +393,24 @@ body.theme-light .drag-handle span { background: rgba(15, 23, 42, 0.22); }
 
 .view.view-morph-in {
   animation: viewMorphIn 360ms var(--ease-liquid) both;
+}
+
+@keyframes viewMorphOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.96); }
+}
+
+.view.view-morph-pending {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.view.view-morph-out {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none !important;
+  animation: viewMorphOut 240ms var(--ease-liquid) both;
 }
 
 /* Icons */
@@ -1621,18 +1712,579 @@ body.theme-light .detail-group + .detail-group,
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 10.5px;
-  background: rgba(15, 23, 42, 0.85);
+  background: rgba(15, 23, 42, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #f8fafc;
   white-space: nowrap;
   pointer-events: none;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.theme-light .toast {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(255, 255, 255, 0.30);
+  color: #f8fafc;
+}
+
+/* =========================================================================
+   Anti-Risk Notification Capsule (L1-L3 Liquid Glass + Zero-Body UI)
+   ========================================================================= */
+@property --rim-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes notifSheenSweep {
+  0% { opacity: 0; transform: translateX(-110%); }
+  18% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(115%); }
+}
+
+@keyframes notifRimRotate {
+  from { --rim-angle: 0deg; }
+  to { --rim-angle: 360deg; }
+}
+
+@keyframes notifHaloRipple {
+  0% { opacity: 0.72; transform: scale(0.95); }
+  70% { opacity: 0; transform: scale(1.18); }
+  100% { opacity: 0; transform: scale(1.18); }
+}
+
+@keyframes notifIconPodPulse {
+  0% { transform: scale(0.86); }
+  55% { transform: scale(1.10); }
+  100% { transform: scale(1); }
+}
+
+@keyframes notifBadgePop {
+  0% { transform: scale(0.55); opacity: 0.4; }
+  65% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes notifBubblePulse {
+  0% { transform: scale(0.92); opacity: 0.85; }
+  70% { transform: scale(1.32); opacity: 0; }
+  100% { transform: scale(1.32); opacity: 0; }
+}
+
+.notify-fx-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  overflow: clip;
+  contain: paint;
+  isolation: isolate;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.notify-fx-clip::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(75% 120% at 12% 50%, rgba(var(--notif-rgb), 0.24), transparent 62%),
+    radial-gradient(75% 120% at 88% 50%, rgba(var(--notif-sec-rgb), 0.16), transparent 65%),
+    rgba(10, 12, 22, 0.36);
+  transition: opacity 0.34s var(--ease-liquid);
+}
+
+body.theme-light .notify-fx-clip::before {
+  background:
+    radial-gradient(75% 120% at 12% 50%, rgba(var(--notif-rgb), 0.18), transparent 62%),
+    radial-gradient(75% 120% at 88% 50%, rgba(var(--notif-sec-rgb), 0.10), transparent 65%),
+    rgba(255, 251, 254, 0.56);
+}
+
+.liquid-cloud.mode-notify .notify-fx-clip::before {
+  opacity: 1;
+}
+
+/* 145deg Arrival Diagonal Sheen Sweep (850ms) */
+.notify-sheen-sweep {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    145deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.14) 45%,
+    rgba(var(--notif-rgb), 0.42) 50%,
+    rgba(255, 255, 255, 0.55) 53%,
+    transparent 64%
+  );
+  transform: translateX(-110%);
+}
+
+.notify-sheen-sweep.sweeping {
+  animation: notifSheenSweep var(--sheen-duration) var(--easing-spring) forwards;
+}
+
+/* Edge Flowing Light Pulse (conic-gradient rim) */
+.notify-rim-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: 2;
+  pointer-events: none;
+  padding: 1.5px;
+  opacity: 0;
+  background: conic-gradient(
+    from var(--rim-angle, 0deg),
+    transparent 0deg,
+    rgba(var(--notif-rgb), 0.95) 55deg,
+    rgba(255, 255, 255, 0.95) 85deg,
+    rgba(var(--notif-sec-rgb), 0.85) 125deg,
+    transparent 190deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  transition: opacity 0.32s ease;
+}
+
+.liquid-cloud.mode-notify .notify-rim-pulse {
+  opacity: calc(0.90 * var(--glass-rim));
+  animation: notifRimRotate 2.8s linear infinite;
+}
+
+.liquid-cloud.notify-exiting .notify-rim-pulse {
+  animation: notifRimRotate 2.8s linear infinite;
+}
+
+.liquid-cloud.mode-notify.pulse-flash .notify-rim-pulse {
+  opacity: 1;
+}
+
+/* 2.5px Bottom Countdown Progress Hairline */
+.notify-countdown-track {
+  position: absolute;
+  left: 30px;
+  right: 30px;
+  bottom: 2.5px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s ease;
+}
+
+body.theme-light .notify-countdown-track {
+  background: rgba(15, 23, 42, 0.14);
+}
+
+.liquid-cloud.mode-notify .notify-countdown-track {
+  opacity: 1;
+}
+
+.notify-countdown-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(var(--notif-rgb), 0.95), rgba(255, 255, 255, 0.94));
+  box-shadow: 0 0 10px rgba(var(--notif-rgb), 0.72);
+  transition: transform 0.08s linear;
+  will-change: transform;
+}
+
+body.theme-light .notify-countdown-fill {
+  background: linear-gradient(90deg, var(--notif-btn-top), var(--notif-btn-bottom));
+  box-shadow: 0 0 6px rgba(var(--notif-rgb), 0.45);
+}
+
+/* VIEW 4: Notification Pulse Expanded View */
+.notify-view {
+  min-width: 360px;
+  height: 62px;
+  padding: 0 11px 3px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transform-style: preserve-3d;
+}
+
+.notify-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.notify-icon-pod {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(
+    145deg,
+    rgba(var(--notif-rgb), 0.36) 0%,
+    rgba(var(--notif-rgb), 0.16) 100%
+  );
+  border: 1px solid rgba(var(--notif-rgb), 0.56);
+  box-shadow:
+    0 4px 12px rgba(var(--notif-rgb), 0.28),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.55),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 320ms var(--ease-bounce);
+}
+
+body.theme-light .notify-icon-pod {
+  background: linear-gradient(
+    145deg,
+    rgba(var(--notif-rgb), 0.88) 0%,
+    rgba(var(--notif-sec-rgb), 0.78) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 4px 12px rgba(var(--notif-rgb), 0.24),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.65);
+}
+
+.notify-icon-pod.pop {
+  animation: notifIconPodPulse 480ms var(--ease-bounce);
+}
+
+.notify-app-icon {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+}
+
+.notify-custom-icon {
+  display: block;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.notify-icon-halo {
+  position: absolute;
+  inset: -3px;
+  border-radius: 16px;
+  border: 1.5px solid rgba(var(--notif-rgb), 0.65);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.liquid-cloud.mode-notify .notify-icon-halo {
+  animation: notifHaloRipple 2.2s var(--easing-spring) infinite;
+}
+
+.notify-count-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--notif-btn-top), var(--notif-btn-bottom));
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  text-shadow: none;
+}
+
+.notify-count-badge.bump {
+  animation: notifBadgePop 380ms var(--ease-bounce);
+}
+
+.notify-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+
+.notify-header-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.notify-app-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notify-status-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notify-status-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.notify-hover-pill {
+  display: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0.5px 5px;
+  line-height: 1.25;
+  flex-shrink: 0;
+  border-radius: 999px;
+  color: #f8fafc;
+  background: rgba(var(--notif-rgb), 0.30);
+  border: 1px solid rgba(var(--notif-rgb), 0.50);
+  text-shadow: none;
+}
+
+body.theme-light .notify-hover-pill {
+  color: #0f172a;
+  background: rgba(var(--notif-rgb), 0.22);
+  border-color: rgba(var(--notif-rgb), 0.45);
+}
+
+.liquid-cloud.hover-paused .notify-hover-pill {
+  display: inline-flex;
+  align-items: center;
+}
+
+.notify-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.notif-action-btn {
+  height: 30px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  text-shadow: none;
+  transition: transform 160ms var(--easing-spring), box-shadow 240ms ease, background 240ms ease;
+}
+
+.notif-action-btn:hover {
+  transform: scale(1.05);
+}
+
+.notif-action-btn:active {
+  transform: scale(0.95);
+}
+
+.notif-action-btn:focus-visible,
+.pill-notif-dock:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+}
+
+/* Primary L3 Convex Tactile Button (打开) — WCAG 2.2 AA darkened app stops */
+.notif-btn-open {
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.46);
+  background: linear-gradient(180deg, var(--notif-btn-top) 0%, var(--notif-btn-bottom) 100%);
+  color: #ffffff;
+  box-shadow:
+    0 4px 10px rgba(var(--notif-rgb), 0.30),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.48),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.24);
+}
+
+.notif-btn-open:hover {
+  box-shadow:
+    0 5px 12px rgba(var(--notif-rgb), 0.38),
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.62),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.20);
+}
+
+/* Secondary Thin Glass Circular Dismiss Button (×) */
+.notif-btn-dismiss {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-soft);
+  color: var(--text-sub);
+}
+
+.notif-btn-dismiss:hover {
+  background: var(--surface-hover);
+  color: var(--text-main);
+}
+
+/* Retracted Unread Badge Dock in Pill View */
+.pill-notif-dock-wrap {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.pill-notif-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px 0 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--notif-rgb), 0.56);
+  background: rgba(var(--notif-rgb), 0.24);
+  color: var(--text-main);
+  cursor: pointer;
+  text-shadow: none;
+  box-shadow:
+    0 0 12px rgba(var(--notif-rgb), 0.26),
+    inset 0 1px 1px rgba(255, 255, 255, 0.36);
+  transition: transform 200ms var(--ease-bounce), background 220ms ease, box-shadow 220ms ease;
+}
+
+body.theme-light .pill-notif-dock {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: var(--notif-btn-top);
+  color: #090d16;
+  box-shadow: 0 2px 10px rgba(var(--notif-rgb), 0.22);
+}
+
+.pill-notif-dock.bump {
+  animation: notifBadgePop 400ms var(--ease-bounce);
+}
+
+.pill-notif-dock:hover {
+  transform: scale(1.06);
+  background: rgba(var(--notif-rgb), 0.34);
+}
+
+body.theme-light .pill-notif-dock:hover {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.pill-notif-dock:active {
+  transform: scale(0.95);
+}
+
+.pill-notif-dock-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(var(--notif-rgb), 0.35);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+body.theme-light .pill-notif-dock-icon {
+  background: linear-gradient(135deg, var(--notif-btn-top), var(--notif-btn-bottom));
+}
+
+.pill-notif-dock-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  min-width: 12px;
+  text-align: center;
+  line-height: 1;
+}
+
+/* Dedicated Notification Ring & Corner Badge in Orb / Bubble View */
+.bubble-notif-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid rgba(var(--notif-rgb), 0.85);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.liquid-cloud.mode-bubble.has-unread .bubble-notif-ring {
+  opacity: 1;
+  animation: notifBubblePulse 2.2s var(--easing-spring) infinite;
+}
+
+.liquid-cloud.mode-bubble.has-unread.game-mode .bubble-notif-ring {
+  animation: none !important;
+  opacity: 0.65 !important;
+}
+
+.bubble-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--notif-btn-top), var(--notif-btn-bottom));
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: none;
+  place-items: center;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
+  text-shadow: none;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.liquid-cloud.mode-bubble.has-unread .bubble-badge {
+  display: grid;
+  animation: notifBadgePop 400ms var(--ease-bounce);
+}
+
+.liquid-cloud.mode-bubble.has-unread.game-mode .bubble-badge {
+  animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .liquid-cloud.is-morphing { transition: none !important; }
   .lyrics-panel.is-lyrics-morphing { transition: none !important; }
   .quota-detail-card.is-detail-morphing { transition: none !important; }
-  .view.view-morph-in { animation: none !important; }
+  .view.view-morph-in,
+  .view.view-morph-out { animation: none !important; }
   .liquid-cloud.is-dynamic .ring-wrap::before,
   .liquid-cloud.is-dynamic .ring-glint,
   .liquid-cloud.is-dynamic .ring-glow,
@@ -1644,15 +2296,31 @@ body.theme-light .detail-group + .detail-group,
   .card-tab-pill { transition: none !important; }
   .card-tab-pane.tab-pane-in-left,
   .card-tab-pane.tab-pane-in-right { animation: none !important; }
+  .notify-fx-clip::before,
+  .notify-sheen-sweep,
+  .notify-rim-pulse,
+  .notify-icon-halo,
+  .notify-icon-pod,
+  .notify-count-badge,
+  .pill-notif-dock,
+  .bubble-notif-ring,
+  .bubble-badge {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 html.reduced-motion *,
 html.reduced-motion *::before,
-html.reduced-motion *::after {
+html.reduced-motion *::after,
+body.reduced-motion *,
+body.reduced-motion *::before,
+body.reduced-motion *::after {
   animation: none !important;
   transition: none !important;
 }
 
-html.reduced-motion .stage-3d {
+html.reduced-motion .stage-3d,
+body.reduced-motion .stage-3d {
   transform: none !important;
 }

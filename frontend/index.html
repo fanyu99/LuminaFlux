@@ -15,6 +15,13 @@
         <img id="bgImageEl" class="bg-image-el" alt="" />
       </div>
       <canvas id="glCanvas"></canvas>
+      <div class="notify-fx-clip" aria-hidden="true">
+        <div id="notifySheenSweep" class="notify-sheen-sweep"></div>
+        <div class="notify-countdown-track">
+          <div id="notifyCountdownFill" class="notify-countdown-fill"></div>
+        </div>
+      </div>
+      <div id="notifyRimPulse" class="notify-rim-pulse" aria-hidden="true"></div>
       <!-- VIEW 1: PILL (胶囊态 - 默认启动态，展示单行实时同步歌词) -->
       <div id="pillView" class="view pill-view">
         <div id="pillDragHandle" class="drag-handle pill-drag-handle" title="按住此处拖动 LuminaFlux"><span></span></div>
@@ -35,6 +42,13 @@
 
         <div id="pillWave" class="wave-bars depth-layer layer-z42">
           <span></span><span></span><span></span><span></span>
+        </div>
+
+        <div id="pillNotifDockWrap" class="depth-layer layer-z42 pill-notif-dock-wrap hidden">
+          <button id="pillNotifDock" class="pill-notif-dock" type="button" title="点击展开未读通知" aria-label="展开未读通知">
+            <span id="pillNotifDockIcon" class="pill-notif-dock-icon" aria-hidden="true"></span>
+            <span id="pillNotifDockCount" class="pill-notif-dock-count">0</span>
+          </button>
         </div>
 
         <div class="depth-layer layer-z64">
@@ -183,6 +197,8 @@
       <!-- VIEW 3: MINI EDGE BUBBLE (贴边迷你球 - 仅展示封面与播放动态状态，不展示歌词) -->
       <div id="bubbleView" class="view bubble-view hidden">
         <span id="bubblePulseRing" class="bubble-pulse-ring"></span>
+        <span id="bubbleNotifRing" class="bubble-notif-ring" aria-hidden="true"></span>
+        <span id="bubbleBadge" class="bubble-badge" aria-hidden="true">0</span>
         <div class="depth-layer layer-z18 bubble-ring-stage">
           <svg class="bubble-ring" viewBox="0 0 60 60">
             <circle cx="30" cy="30" r="26" fill="none" stroke="rgba(255,255,255,0.20)" stroke-width="2.2"/>
@@ -202,13 +218,42 @@
           </div>
         </div>
       </div>
+
+      <!-- VIEW 4: NOTIFICATION PULSE CAPSULE -->
+      <div id="notifyView" class="view notify-view hidden" role="status" aria-live="polite" aria-label="新消息通知">
+        <div class="notify-left depth-layer layer-z18">
+          <div id="notifyIconPod" class="notify-icon-pod">
+            <div class="notify-icon-halo" aria-hidden="true"></div>
+            <div id="notifyAppIcon" class="notify-app-icon" aria-hidden="true"></div>
+            <span id="notifyCountBadge" class="notify-count-badge">1</span>
+          </div>
+          <div class="notify-copy">
+            <div class="notify-header-row">
+              <span id="notifyAppName" class="notify-app-name">通知</span>
+            </div>
+            <div class="notify-status-row">
+              <span id="notifyStatusText" class="notify-status-text">新消息</span>
+              <span class="notify-hover-pill" aria-hidden="true">已暂停</span>
+            </div>
+          </div>
+        </div>
+        <div class="notify-actions depth-layer layer-z42">
+          <button id="notifOpenBtn" class="notif-action-btn notif-btn-open" type="button" title="打开主窗口">打开</button>
+          <button id="notifDismissBtn" class="notif-action-btn notif-btn-dismiss" type="button" aria-label="忽略" title="忽略">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
     </div>
     </div>
 
-    <div id="toast" class="toast hidden"></div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
   <script src="liquid_gl.js"></script>
+  <script src="notifications.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

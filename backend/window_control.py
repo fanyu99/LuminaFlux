@@ -1,6 +1,7 @@
 """Win32 helpers for true transparent acrylic mask, rounded clipping & media app control."""
 from __future__ import annotations
 
+import base64
 import ctypes
 from ctypes import wintypes
 import os
@@ -20,6 +21,27 @@ dwmapi = ctypes.windll.dwmapi
 gdi32 = ctypes.windll.gdi32
 comctl32 = ctypes.windll.comctl32
 shell32 = ctypes.windll.shell32
+_ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, wintypes.LPARAM]
+user32.EnumWindows.restype = wintypes.BOOL
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+kernel32.GetApplicationUserModelId.argtypes = [
+    wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR,
+]
+kernel32.GetApplicationUserModelId.restype = ctypes.c_long
 
 class _MONITORINFO(ctypes.Structure):
     _fields_ = [
@@ -248,6 +270,14 @@ class _PROCESSENTRY32W(ctypes.Structure):
         ("dwFlags", wintypes.DWORD),
         ("szExeFile", wintypes.WCHAR * 260),
     ]
+
+
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+kernel32.Process32FirstW.restype = wintypes.BOOL
+kernel32.Process32NextW.argtypes = kernel32.Process32FirstW.argtypes
+kernel32.Process32NextW.restype = wintypes.BOOL
 
 
 def get_primary_work_area() -> tuple[int, int, int, int]:
@@ -1065,7 +1095,7 @@ def _candidate_exe_names(app_id: str) -> list[str]:
 def _find_pids_by_exe_names(exe_names: set[str]) -> list[int]:
     pids: list[int] = []
     snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snap == -1:
+    if not snap or snap == ctypes.c_void_p(-1).value:
         return pids
     try:
         entry = _PROCESSENTRY32W()
@@ -1103,7 +1133,7 @@ def _find_media_window_hwnd(app_id: str) -> int:
     candidates: list[tuple[int, int]] = []
     is_qq = "qqmusic" in (app_id or "").lower()
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    @_ENUM_WINDOWS_PROC
     def _enum_cb(hwnd: int, _lparam: int) -> bool:
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -1133,6 +1163,96 @@ def _find_media_window_hwnd(app_id: str) -> int:
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1]
     return 0
+
+
+def _process_application_id(pid: int) -> str:
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.UINT(0)
+        if kernel32.GetApplicationUserModelId(handle, ctypes.byref(size), None) != 122:
+            return ""
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if kernel32.GetApplicationUserModelId(handle, ctypes.byref(size), buffer) == 0:
+            return buffer.value.casefold()
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _find_notification_window(app_id: str, exe_names: tuple[str, ...]) -> tuple[int, int]:
+    target_id = app_id.casefold()
+    exe_pids = set(_find_pids_by_exe_names(set(exe_names))) if exe_names else set()
+    matches: list[tuple[tuple[bool, bool, int], int, int]] = []
+    process_ids: dict[int, str] = {}
+
+    @_ENUM_WINDOWS_PROC
+    def collect(hwnd: int, _lparam: int) -> bool:
+        if user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
+            return True
+        if not user32.GetWindowTextLengthW(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value or pid.value == os.getpid():
+            return True
+        if pid.value not in process_ids:
+            process_ids[pid.value] = _process_application_id(pid.value)
+        exact = process_ids[pid.value] == target_id
+        if exact or pid.value in exe_pids:
+            _, _, width, height = get_window_rect(hwnd)
+            visible = bool(user32.IsWindowVisible(hwnd))
+            matches.append(((exact, visible, width * height), int(hwnd), pid.value))
+        return True
+
+    user32.EnumWindows(collect, 0)
+    if matches:
+        _, hwnd, pid = max(matches)
+        return hwnd, pid
+    return 0, next(iter(exe_pids), 0)
+
+
+def activate_notification_window(app_id: str, exe_names: tuple[str, ...]) -> bool:
+    hwnd, _ = _find_notification_window(app_id, exe_names)
+    if not hwnd:
+        return False
+    user32.ShowWindow(hwnd, SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW)
+    return bool(user32.SetForegroundWindow(hwnd) or user32.GetForegroundWindow() == hwnd)
+
+
+def get_notification_exe_icon(app_id: str, exe_names: tuple[str, ...]) -> str:
+    _, pid = _find_notification_window(app_id, exe_names)
+    path = _get_exe_path(pid) if pid else None
+    if not path:
+        return ""
+    try:
+        import clr
+
+        clr.AddReference("System.Drawing")
+        from System.Drawing import Icon
+        from System.Drawing.Imaging import ImageFormat
+        from System.IO import MemoryStream
+
+        icon = Icon.ExtractAssociatedIcon(path)
+        if icon is None:
+            return ""
+        try:
+            bitmap = icon.ToBitmap()
+            try:
+                stream = MemoryStream()
+                try:
+                    bitmap.Save(stream, ImageFormat.Png)
+                    encoded = base64.b64encode(bytes(stream.ToArray())).decode("ascii")
+                    return f"data:image/png;base64,{encoded}"
+                finally:
+                    stream.Dispose()
+            finally:
+                bitmap.Dispose()
+        finally:
+            icon.Dispose()
+    except Exception:
+        return ""
 
 
 def _force_foreground(hwnd: int) -> None:

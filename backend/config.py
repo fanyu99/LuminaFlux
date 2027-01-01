@@ -22,6 +22,7 @@ _CONFIG_LOCK = threading.Lock()
 _MIGRATED = False
 
 DEFAULT_GAME_MODE_EXCLUDE = ["chrome.exe", "msedge.exe", "PotPlayerMini64.exe"]
+DEFAULT_NOTIFICATION_WHITELIST = ["QQ", "WeChat", "DingTalk", "Feishu", "Telegram"]
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "appearanceMode": "system", # "system" | "dark" | "light"
@@ -51,6 +52,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "includeProcesses": [],
         "excludeProcesses": list(DEFAULT_GAME_MODE_EXCLUDE),
     },
+    "notifications": {
+        "enabled": True,
+        "expandDurationSec": 3,
+        "mergeWindowSec": 5,
+        "whitelist": list(DEFAULT_NOTIFICATION_WHITELIST),
+    },
     "posX": None,             # None = top-center of primary work area
     "posY": 10,
     "preferredAppId": None,   # None = auto-follow playing session
@@ -79,6 +86,24 @@ def _clamp_int(val: Any, low: int, high: int, default: int) -> int:
     except Exception:
         return default
     return max(low, min(high, n))
+
+
+def normalize_notification_config(value: Any) -> dict[str, Any]:
+    raw = value if isinstance(value, dict) else {}
+    whitelist = raw.get("whitelist")
+    if not isinstance(whitelist, list):
+        whitelist = DEFAULT_NOTIFICATION_WHITELIST
+    entries: dict[str, str] = {}
+    for entry in whitelist:
+        if isinstance(entry, str) and (name := entry.strip()):
+            entries.setdefault(name.casefold(), name)
+    enabled = raw.get("enabled")
+    return {
+        "enabled": enabled if isinstance(enabled, bool) else True,
+        "expandDurationSec": _clamp_int(raw.get("expandDurationSec"), 1, 30, 3),
+        "mergeWindowSec": _clamp_int(raw.get("mergeWindowSec"), 0, 60, 5),
+        "whitelist": list(entries.values()),
+    }
 
 
 def _normalize_quota_provider(item: Any) -> dict[str, Any] | None:
@@ -392,6 +417,8 @@ def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
         ),
     }
 
+    cfg["notifications"] = normalize_notification_config(raw_dict.get("notifications"))
+
     pos_x = cfg.get("posX")
     if pos_x is not None:
         try:
@@ -431,9 +458,9 @@ def save_config(updates: dict[str, Any]) -> dict[str, Any]:
         current = _load_config_unlocked()
         if isinstance(updates, dict):
             merged_updates = dict(updates)
-            if isinstance(merged_updates.get("gameMode"), dict):
-                current_gm = current.get("gameMode") if isinstance(current.get("gameMode"), dict) else {}
-                merged_updates["gameMode"] = {**current_gm, **merged_updates["gameMode"]}
+            for section in ("gameMode", "notifications"):
+                if isinstance(merged_updates.get(section), dict):
+                    merged_updates[section] = {**current[section], **merged_updates[section]}
             current.update(merged_updates)
         normalized = normalize_config(current)
         path = get_config_path()

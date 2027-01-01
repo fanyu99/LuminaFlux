@@ -322,9 +322,9 @@
     }
 
     _bindResize() {
-      window.addEventListener("resize", () => this.resize());
+      window.addEventListener("resize", () => this.invalidate());
       if (typeof ResizeObserver !== "undefined") {
-        this._resizeObserver = new ResizeObserver(() => this.resize());
+        this._resizeObserver = new ResizeObserver(() => this.invalidate());
         this._resizeObserver.observe(this.shellEl);
       }
       this.shellEl.addEventListener("transitionend", (event) => {

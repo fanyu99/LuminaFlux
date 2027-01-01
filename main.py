@@ -9,6 +9,7 @@ import base64
 import ctypes
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -31,6 +32,7 @@ from backend.config import (
 from backend.credential_store import WindowsCredentialStore
 from backend.game_mode import GameModeMonitor
 from backend.lyrics_service import LyricsService, make_track_key
+from backend.notification_service import NotificationService
 from backend.quota_ccswitch import read_ccswitch_quotas
 from backend.quota_models import QuotaError
 from backend.quota_service import QuotaService
@@ -62,7 +64,7 @@ from backend.window_control import (
     verify_and_heal_window_dwm,
 )
 
-WINDOW_PAD = 20
+WINDOW_PAD = 24
 INITIAL_PILL_W = 362 + WINDOW_PAD * 2
 INITIAL_PILL_H = 62 + WINDOW_PAD * 2
 
@@ -229,6 +231,7 @@ class FluidCloudApp:
         self._recompose_lock = threading.Lock()
         self._boot_settle_started: bool = False
         self._current_island_mode: str = "pill"
+        self._island_edge: str | None = None
         self._pre_game_mode: str = "pill"
         self._game_mode_lock = threading.Lock()
         self._game_mode_status: dict[str, Any] = {
@@ -242,6 +245,7 @@ class FluidCloudApp:
             on_change=self._on_game_mode_change,
             own_pid=os.getpid(),
         )
+        self.notifications = NotificationService(self.config["notifications"], self._on_notification_event)
         self.tray = TrayController(
             on_command=self._handle_tray_command,
             get_autostart=get_autostart,
@@ -267,16 +271,16 @@ class FluidCloudApp:
             y = max(t, min(t + h - INITIAL_PILL_H, int(py)))
         return x, y
 
-    def _push_js(self, fn_name: str, payload: Any) -> bool:
+    def _push_js(self, fn_name: str, *payloads: Any) -> bool:
         if not self.visible and fn_name in ("__onMediaState", "__onLyricsUpdate", "__onSystemTheme"):
             return False
         win = self.window
         if win is None:
             return False
         try:
-            data = json.dumps(payload, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-            res = win.evaluate_js(f"Boolean(window.{fn_name} && (window.{fn_name}({data}), true));")
-            return bool(res)
+            data = ", ".join(json.dumps(payload, ensure_ascii=True) for payload in payloads)
+            script = f"Boolean(window.{fn_name} && (window.{fn_name}({data}), true));"
+            return bool(win.evaluate_js(script))
         except Exception:
             return False
 
@@ -340,6 +344,33 @@ class FluidCloudApp:
     def _on_quota_busy(self, event: dict[str, Any]) -> None:
         self._push_js("__onQuotaBusy", event)
         self._push_settings_js("__onQuotaBusy", event)
+
+    def _on_notification_event(self, method: str, payload: Any) -> None:
+        win = self.window
+        if win is None or not win.events.loaded.is_set() or self._stop_event.is_set():
+            return
+        if method == "clearNotification" and payload is None:
+            self._push_js("FluidCloudAPI?.clearNotification")
+        else:
+            self._push_js(f"FluidCloudAPI?.{method}", payload)
+
+    def _start_notifications(self) -> None:
+        native = getattr(self.window, "native", None)
+        if native is None or self._stop_event.is_set() or not self.config["notifications"]["enabled"]:
+            return
+        try:
+            if native.InvokeRequired:
+                from System import Action
+
+                native.BeginInvoke(Action(self.notifications.start))
+            else:
+                self.notifications.start()
+        except Exception:
+            pass
+
+    def _apply_notification_config(self) -> None:
+        self.notifications.set_config(self.config["notifications"])
+        self._start_notifications()
 
     def _compute_default_backdrop_visible(self) -> bool:
         liquid_op = float(self.config.get("liquidOpacity", self.config.get("glassAlpha", 0.78)))
@@ -634,7 +665,13 @@ class FluidCloudApp:
                 "clickThrough": click_through,
                 "targetMode": target_mode,
             }
-        self._push_js("__onGameMode", payload)
+        island_mode_updated = active != prev_active and self._push_js(
+            "FluidCloudAPI?.setIslandMode", target_mode, self._island_edge, active,
+        )
+        main_payload = dict(payload)
+        if island_mode_updated or active == prev_active:
+            main_payload.pop("targetMode", None)
+        self._push_js("__onGameMode", main_payload)
         self._push_settings_js("__onGameMode", payload)
 
     def start_services(self) -> None:
@@ -793,6 +830,7 @@ class FluidCloudApp:
                     pass
         self.config = reset_config()
         self.quota_service.set_providers(self.config.get("quotas", []))
+        self._apply_notification_config()
         self.update_backdrop()
         self._broadcast_config_sync()
         return {
@@ -804,6 +842,7 @@ class FluidCloudApp:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self.notifications.stop()
         self.game_mode.stop()
         if self.hwnd:
             set_window_click_through(self.hwnd, False)
@@ -842,6 +881,7 @@ class FluidCloudApp:
             "media": snap,
             "lyrics": self._last_lyrics,
             "quotas": self.quota_service.get_latest_quotas(),
+            "notifications": self.notifications.get_state(),
             "theme": self.theme,
             "config": self.config,
             "customBgDataUrl": load_custom_background_data_url(self.config.get("bgImagePath", "")),
@@ -878,10 +918,15 @@ class FluidCloudApp:
         snap = self.smtc.get_snapshot(include_cover=False)
         return toggle_media_app_window(snap.get("appId") or "")
 
+    def handle_notification_action(self, app_id: str, action: str, revision: int | None = None) -> dict[str, Any]:
+        return self.notifications.handle_action(app_id, action, revision)
+
     def update_config(self, partial: dict[str, Any]) -> dict[str, Any]:
         self.config = save_config(partial)
         if isinstance(partial, dict) and "quotas" in partial:
             self.quota_service.set_providers(self.config.get("quotas", []))
+        if isinstance(partial, dict) and "notifications" in partial:
+            self._apply_notification_config()
         if isinstance(partial, dict) and any(
             k in partial
             for k in ("liquidOpacity", "glassAlpha", "bgOpacity", "bgImageMode", "bgImagePath", "blur", "appearanceMode")
@@ -1082,6 +1127,7 @@ class FluidCloudApp:
 
     def snap_to_edge(self, edge: str, x: float | None = None, y: float | None = None) -> dict[str, Any]:
         valid = edge if edge in ("left", "right", "top", "bottom") else "right"
+        self._island_edge = valid
         if x is not None and y is not None:
             self.config = save_config({
                 "posX": int(round(x)),
@@ -1133,6 +1179,10 @@ class _BridgeProxy:
     def seek_to(self, seconds): return self._app.seek_to(seconds)
     def select_source(self, app_id): return self._app.select_source(app_id)
     def open_active_app(self): return self._app.open_active_app()
+    def handleNotificationAction(self, app_id, action, revision=None): return self._app.handle_notification_action(app_id, action, revision)
+    def handle_notification_action(self, app_id, action, revision=None): return self._app.handle_notification_action(app_id, action, revision)
+    def getNotificationState(self): return self._app.notifications.get_capsule_state()
+    def get_notification_state(self): return self._app.notifications.get_state()
     def update_config(self, partial): return self._app.update_config(partial)
     def choose_bg_image(self): return self._app.choose_bg_image()
     def clear_bg_image(self): return self._app.clear_bg_image()
@@ -1190,6 +1240,18 @@ class _SettingsBridgeProxy:
     def close_settings_window(self): return self._app.close_settings_window()
 
 
+def _webview_http_port() -> int:
+    # Keep the usual WebView2 origin when it is free. An occupied port may serve another instance's UI.
+    preferred_port = webview.settings["DEFAULT_HTTP_PORT"]
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind(("127.0.0.1", preferred_port))
+        except OSError:
+            probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 def main() -> None:
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LuminaFlux.App")
@@ -1224,6 +1286,7 @@ def main() -> None:
 
     def _on_shown() -> None:
         app.attach_window(win)
+        app._start_notifications()
 
     def _on_loaded() -> None:
         app.attach_window(win)
@@ -1245,6 +1308,7 @@ def main() -> None:
         webview.start(
             gui="edgechromium",
             debug=False,
+            http_port=_webview_http_port(),
             private_mode=False,
             storage_path=webview_storage,
             icon=ico_path if os.path.isfile(ico_path) else None,

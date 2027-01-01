@@ -3,7 +3,7 @@
  * Connects to Python backend via pywebview event pushes (SMTC + Lyrics + System Theme + Tray).
  */
 (function () {
-  const PAD = 20; // matches CSS --pad (room for anti-gravity float & 3D tilt)
+  const PAD = 24; // matches CSS --pad (room for anti-gravity float, 3D tilt & shadows)
   const MAX_TILT = 5; // -5deg ~ +5deg
   const MORPH_DURATION_MS = 650;
   const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
@@ -11,7 +11,9 @@
     pill: { w: 362, h: 62, r: 31 },
     cardBase: { w: 356, h: 218, r: 26 },
     bubble: { w: 60, h: 60, r: 30 },
+    notify: { w: 362, h: 62, r: 31 },
   };
+  const DEFAULT_NOTIF_WHITELIST = ["QQ", "WeChat", "DingTalk", "Feishu", "Telegram"];
   const PLAY_SVG = '<polygon points="6,4 20,12 6,20"/>';
   const PAUSE_SVG = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
   const BUBBLE_CIRCUMFERENCE = 2 * Math.PI * 26;
@@ -85,7 +87,26 @@
     bubbleCoverFallback: document.getElementById("bubbleCoverFallback"),
     bubbleProgressRing: document.getElementById("bubbleProgressRing"),
     bubblePulseRing: document.getElementById("bubblePulseRing"),
+    bubbleNotifRing: document.getElementById("bubbleNotifRing"),
+    bubbleBadge: document.getElementById("bubbleBadge"),
     bubbleWave: document.getElementById("bubbleWave"),
+
+    pillNotifDockWrap: document.getElementById("pillNotifDockWrap"),
+    pillNotifDock: document.getElementById("pillNotifDock"),
+    pillNotifDockIcon: document.getElementById("pillNotifDockIcon"),
+    pillNotifDockCount: document.getElementById("pillNotifDockCount"),
+
+    notifyView: document.getElementById("notifyView"),
+    notifySheenSweep: document.getElementById("notifySheenSweep"),
+    notifyRimPulse: document.getElementById("notifyRimPulse"),
+    notifyCountdownFill: document.getElementById("notifyCountdownFill"),
+    notifyIconPod: document.getElementById("notifyIconPod"),
+    notifyAppIcon: document.getElementById("notifyAppIcon"),
+    notifyCountBadge: document.getElementById("notifyCountBadge"),
+    notifyAppName: document.getElementById("notifyAppName"),
+    notifyStatusText: document.getElementById("notifyStatusText"),
+    notifOpenBtn: document.getElementById("notifOpenBtn"),
+    notifDismissBtn: document.getElementById("notifDismissBtn"),
 
     toast: document.getElementById("toast"),
   };
@@ -127,6 +148,7 @@
 
   const state = {
     mode: "pill", // 'pill' | 'expanded' | 'bubble'
+    edge: "top", // 'top' | 'bottom' | 'left' | 'right'
     activeTab: "music", // 'music' | 'quota'
     quotas: [],
     quotaRefreshing: false,
@@ -159,6 +181,33 @@
         includeProcesses: [],
         excludeProcesses: ["chrome.exe", "msedge.exe", "PotPlayerMini64.exe"],
       },
+      notifications: {
+        enabled: true,
+        expandDurationSec: 3,
+        mergeWindowSec: 5,
+        whitelist: [...DEFAULT_NOTIF_WHITELIST],
+      },
+    },
+    notification: {
+      enabled: true,
+      expandDurationSec: 3,
+      mergeWindowSec: 5,
+      whitelist: [...DEFAULT_NOTIF_WHITELIST],
+      expanded: false,
+      returnMode: "pill",
+      activeAppId: null,
+      lastRevision: null,
+      unreadMap: new Map(),
+      totalUnreadOverride: null,
+      countdownTotalMs: 3000,
+      countdownRemainingMs: 0,
+      countdownLastTick: 0,
+      countdownPaused: false,
+      countdownRafId: null,
+      pulseFlashTimer: null,
+      actionInFlight: false,
+      hydrated: false,
+      lastBubblePointerUpAt: 0,
     },
     gameMode: {
       active: false,
@@ -177,6 +226,7 @@
     coverPaletteLight: null,
     extractedCoverKey: "",
     bootstrapStarted: false,
+    standaloneInitDone: false,
     windowVisible: true,
     progressTimer: null,
     renderedPlaying: null,
@@ -235,6 +285,8 @@
     morphResizing: false,
     morphToken: 0,
     morphSettleTimer: null,
+    crossfadeTimer: null,
+    notifyExitTimer: null,
     morphTargetRect: null,
     morphTargetRadius: SIZES.pill.r,
   };
@@ -536,6 +588,14 @@
         isDark
       );
     }
+    if (state.notification && state.notification.expanded && state.notification.activeAppId) {
+      const activeRec = state.notification.unreadMap.get(state.notification.activeAppId);
+      const helper = window.LuminaNotifications;
+      if (activeRec && helper) {
+        const resolved = helper.resolveNotificationVisual(activeRec);
+        applyNotificationAccent(resolved, true);
+      }
+    }
   }
 
   function applyTheme(theme) {
@@ -667,7 +727,7 @@
 
     liquid.setParams({ liquidOpacity, glassAlpha: liquidOpacity });
 
-    const backdropVisible = !pureFloating;
+    const backdropVisible = !pureFloating && !state.isMorphing;
     if (state.lastBackdropVisible !== backdropVisible) {
       state.lastBackdropVisible = backdropVisible;
       const a = api();
@@ -719,6 +779,7 @@
       reducedMotion: isReducedMotionActive(),
     });
     applyReducedMotionUI();
+    applyNotificationsConfig(c.notifications);
     syncBackgroundLayers();
     resolveAndApplyActiveTheme();
   }
@@ -759,13 +820,36 @@
     }
   }
 
+  function normalizeMode(mode) {
+    if (mode === "capsule" || mode === "pill") return "pill";
+    if (mode === "card" || mode === "expanded") return "expanded";
+    if (mode === "orb" || mode === "bubble") return "bubble";
+    return null;
+  }
+
+  function normalizeEdge(edge) {
+    if (edge === "top" || edge === "bottom" || edge === "left" || edge === "right") return edge;
+    return null;
+  }
+
+  function applyEdgeState(edge) {
+    const valid = normalizeEdge(edge);
+    if (!valid) return;
+    state.edge = valid;
+    if (els.shell) els.shell.dataset.edge = valid;
+  }
+
   function currentRadius() {
+    if (state.notification && state.notification.expanded) return SIZES.notify.r;
     if (state.mode === "pill") return SIZES.pill.r;
     if (state.mode === "bubble") return SIZES.bubble.r;
     return SIZES.cardBase.r;
   }
 
   function computeTargetSize() {
+    if (state.notification && state.notification.expanded) {
+      return { w: SIZES.notify.w + PAD * 2, h: SIZES.notify.h + PAD * 2, r: SIZES.notify.r };
+    }
     if (state.mode === "pill") return { w: SIZES.pill.w + PAD * 2, h: SIZES.pill.h + PAD * 2, r: SIZES.pill.r };
     if (state.mode === "bubble") return { w: SIZES.bubble.w + PAD * 2, h: SIZES.bubble.h + PAD * 2, r: SIZES.bubble.r };
     const measured = Math.ceil(
@@ -773,8 +857,31 @@
       els.shell.offsetHeight ||
       SIZES.cardBase.h
     );
-    const maxH = Math.min(740, Math.max(420, (state.workArea.height || 900) - 24));
+    const maxH = Math.min(740, Math.max(420, (state.workArea.height || 900) - PAD * 2));
     return { w: SIZES.cardBase.w + PAD * 2, h: Math.max(180, Math.min(maxH, measured)) + PAD * 2, r: SIZES.cardBase.r };
+  }
+
+  function snapBubbleToEdge(edge, x, y, w, h, margin = 6) {
+    const validEdge = normalizeEdge(edge);
+    if (!validEdge) return snapBubbleToNearestEdge(x, y, w, h, margin);
+    const wa = state.workArea;
+    const effMargin = margin - PAD;
+    let nx = x;
+    let ny = y;
+    if (validEdge === "left") {
+      nx = wa.left + effMargin;
+      ny = Math.max(wa.top + effMargin, Math.min(wa.top + wa.height - h - effMargin, y));
+    } else if (validEdge === "right") {
+      nx = wa.left + wa.width - w - effMargin;
+      ny = Math.max(wa.top + effMargin, Math.min(wa.top + wa.height - h - effMargin, y));
+    } else if (validEdge === "top") {
+      ny = wa.top + effMargin;
+      nx = Math.max(wa.left + effMargin, Math.min(wa.left + wa.width - w - effMargin, x));
+    } else {
+      ny = wa.top + wa.height - h - effMargin;
+      nx = Math.max(wa.left + effMargin, Math.min(wa.left + wa.width - w - effMargin, x));
+    }
+    return { x: Math.round(nx), y: Math.round(ny), edge: validEdge };
   }
 
   function snapBubbleToNearestEdge(x, y, w, h, margin = 6) {
@@ -833,12 +940,51 @@
     els.shell.style.top = "";
   }
 
+  function syncVisibleViewToCurrentMode() {
+    const showNotify = Boolean(state.notification && state.notification.expanded);
+    els.pillView.classList.toggle("hidden", showNotify || state.mode !== "pill");
+    els.cardView.classList.toggle("hidden", showNotify || state.mode !== "expanded");
+    els.bubbleView.classList.toggle("hidden", showNotify || state.mode !== "bubble");
+    if (els.notifyView) els.notifyView.classList.toggle("hidden", !showNotify);
+  }
+
   function clearViewMorphClasses() {
-    els.pillView.classList.remove("view-morph-in");
-    els.cardView.classList.remove("view-morph-in");
-    els.bubbleView.classList.remove("view-morph-in");
+    if (state.crossfadeTimer !== null) {
+      clearTimeout(state.crossfadeTimer);
+      state.crossfadeTimer = null;
+    }
+    els.pillView.classList.remove("view-morph-in", "view-morph-out", "view-morph-pending");
+    els.cardView.classList.remove("view-morph-in", "view-morph-out", "view-morph-pending");
+    els.bubbleView.classList.remove("view-morph-in", "view-morph-out", "view-morph-pending");
+    if (els.notifyView) els.notifyView.classList.remove("view-morph-in", "view-morph-out", "view-morph-pending");
     if (els.cardMusicPane) els.cardMusicPane.classList.remove("tab-pane-in-left", "tab-pane-in-right");
     if (els.cardQuotaPane) els.cardQuotaPane.classList.remove("tab-pane-in-left", "tab-pane-in-right");
+  }
+
+  function triggerNotifyExitFade() {
+    if (!els.shell) return;
+    if (state.notifyExitTimer !== null) {
+      clearTimeout(state.notifyExitTimer);
+      state.notifyExitTimer = null;
+    }
+    els.shell.classList.add("notify-exiting");
+    state.notifyExitTimer = setTimeout(() => {
+      state.notifyExitTimer = null;
+      if (els.shell) els.shell.classList.remove("notify-exiting");
+    }, 360);
+  }
+
+  function isSameWindowAndShellRect(fromWinRect, toWinRect, fromW, toW, fromH, toH, fromR, toR) {
+    if (state.isMorphing) return false;
+    return (
+      Math.abs(fromWinRect.x - toWinRect.x) < 1 &&
+      Math.abs(fromWinRect.y - toWinRect.y) < 1 &&
+      Math.abs(fromWinRect.w - toWinRect.w) < 1 &&
+      Math.abs(fromWinRect.h - toWinRect.h) < 1 &&
+      Math.abs(fromW - toW) < 1 &&
+      Math.abs(fromH - toH) < 1 &&
+      Math.abs(fromR - toR) < 1
+    );
   }
 
   function cancelActiveMorph(applyTargetBounds = false) {
@@ -847,9 +993,13 @@
       clearTimeout(state.morphSettleTimer);
       state.morphSettleTimer = null;
     }
+    if (state.notifyExitTimer !== null) {
+      clearTimeout(state.notifyExitTimer);
+      state.notifyExitTimer = null;
+    }
     state.isMorphing = false;
     state.morphResizing = false;
-    els.shell.classList.remove("is-morphing", "is-morph-init");
+    els.shell.classList.remove("is-morphing", "is-morph-init", "notify-exiting");
     if (els.lyricsPanel) {
       els.lyricsPanel.classList.remove("is-lyrics-morphing", "is-lyrics-collapsed");
       els.lyricsPanel.classList.toggle("hidden", !state.config.showLyricsPanel);
@@ -862,6 +1012,8 @@
     }
     clearMorphInlineStyles();
     clearViewMorphClasses();
+    syncVisibleViewToCurrentMode();
+    syncBackgroundLayers();
     if (applyTargetBounds && state.morphTargetRect) {
       state.winRect = { ...state.morphTargetRect };
       queueWindowBounds(state.winRect, state.morphTargetRadius);
@@ -963,6 +1115,7 @@
     state.morphTargetRadius = toR;
     state.isMorphing = true;
     state.morphResizing = true;
+    syncBackgroundLayers();
     await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
     if (token !== state.morphToken) return;
     state.morphResizing = false;
@@ -974,7 +1127,6 @@
     els.shell.classList.add("is-morphing");
     if (panelAnim) panel.classList.add(morphCls);
     liquid.invalidate(MORPH_DURATION_MS + 40);
-    syncBackgroundLayers();
     if (cfg.onMorphStart) cfg.onMorphStart(show);
 
     // 8. Animate to target geometry on next frame
@@ -1017,6 +1169,7 @@
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
+        syncBackgroundLayers();
         if (cfg.onAfterLayout) cfg.onAfterLayout(show);
       });
     }, MORPH_DURATION_MS + 40);
@@ -1045,9 +1198,15 @@
     });
   }
 
-  function computeTargetRectForMode(mode, anchorWinRect) {
+  function computeTargetRectForMode(mode, anchorWinRect, edgeOverride = null) {
     const prevMode = state.mode;
-    const saved = mode === "expanded" ? SIZES.cardBase : mode === "bubble" ? SIZES.bubble : SIZES.pill;
+    const saved = mode === "expanded"
+      ? SIZES.cardBase
+      : mode === "bubble"
+        ? SIZES.bubble
+        : mode === "notify"
+          ? SIZES.notify
+          : SIZES.pill;
     let toShellW = saved.w;
     let toShellH = saved.h;
     const toR = saved.r;
@@ -1057,7 +1216,7 @@
         els.shell.offsetHeight ||
         SIZES.cardBase.h
       );
-      const maxH = Math.min(740, Math.max(420, (state.workArea.height || 900) - 24));
+      const maxH = Math.min(740, Math.max(420, (state.workArea.height || 900) - PAD * 2));
       toShellH = Math.max(180, Math.min(maxH, measured));
     }
     const targetWinW = toShellW + PAD * 2;
@@ -1066,9 +1225,10 @@
     let desiredX = oldCx - targetWinW / 2;
     let desiredY = anchorWinRect.y;
     if (mode === "bubble") {
-      const snapped = snapBubbleToNearestEdge(desiredX, anchorWinRect.y, targetWinW, targetWinH, 6);
+      const snapped = snapBubbleToEdge(edgeOverride, desiredX, anchorWinRect.y, targetWinW, targetWinH, 6);
       desiredX = snapped.x;
       desiredY = snapped.y;
+      if (!edgeOverride) applyEdgeState(snapped.edge);
     }
     void prevMode;
     const toWinRect = clampWindowBounds(desiredX, desiredY, targetWinW, targetWinH);
@@ -1083,9 +1243,9 @@
       const target = computeTargetSize();
       let desiredX = oldCx - target.w / 2;
       let desiredY = oldY;
-      if (state.mode === "bubble") {
-        // Auto-dock mini bubble to the nearest of the 4 screen edges
-        const snapped = snapBubbleToNearestEdge(desiredX, oldY, target.w, target.h, 6);
+      if (state.mode === "bubble" && !(state.notification && state.notification.expanded)) {
+        // Auto-dock mini bubble to requested or nearest of the 4 screen edges
+        const snapped = snapBubbleToEdge(state.edge, desiredX, oldY, target.w, target.h, 6);
         desiredX = snapped.x;
         desiredY = snapped.y;
       }
@@ -1101,13 +1261,29 @@
     });
   }
 
-  async function setMode(nextMode, impulse = true) {
-    if (nextMode !== "pill" && nextMode !== "expanded" && nextMode !== "bubble") return;
+  async function setMode(nextMode, impulse = true, edgeOverride = null) {
+    const normalized = normalizeMode(nextMode);
+    if (!normalized) return;
+    nextMode = normalized;
+    const validEdge = normalizeEdge(edgeOverride);
+    if (validEdge) applyEdgeState(validEdge);
     clearTimeout(state.hoverExpandTimer);
     clearTimeout(state.idleCollapseTimer);
 
-    const prevMode = state.mode;
+    const wasNotifyExpanded = Boolean(state.notification && state.notification.expanded);
+    if (wasNotifyExpanded) {
+      stopNotificationCountdown();
+      state.notification.expanded = false;
+      state.notification.countdownPaused = false;
+      if (els.shell) els.shell.classList.remove("hover-paused", "pulse-flash");
+      resolveAndApplyActiveTheme();
+    }
+
+    const prevMode = wasNotifyExpanded ? "notify" : state.mode;
     const shouldMorph = Boolean(impulse) && prevMode !== nextMode && !isReducedMotionActive();
+    if (wasNotifyExpanded && shouldMorph) {
+      triggerNotifyExitFade();
+    }
     const a = api();
     if (a && a.set_island_mode_state) {
       a.set_island_mode_state(nextMode).catch(() => {});
@@ -1117,14 +1293,15 @@
       cancelActiveMorph(false);
       state.mode = nextMode;
       els.shell.dataset.mode = nextMode;
-      els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble");
+      els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble", "mode-notify", "pulse-flash", "hover-paused");
       els.shell.classList.add(`mode-${nextMode}`);
 
       els.pillView.classList.toggle("hidden", nextMode !== "pill");
       els.cardView.classList.toggle("hidden", nextMode !== "expanded");
       els.bubbleView.classList.toggle("hidden", nextMode !== "bubble");
+      if (els.notifyView) els.notifyView.classList.add("hidden");
       liquid.setParams({ mode: nextMode });
-      liquid.setPaused(nextMode === "bubble");
+      liquid.setPaused(nextMode === "bubble" || state.gameMode.active);
 
       if (nextMode !== "expanded") {
         state.sourceOpen = false;
@@ -1133,7 +1310,8 @@
 
       syncWindowSizeAnchoredCenter();
       syncBackgroundLayers();
-      if (nextMode !== "bubble") liquid.invalidate(350);
+      renderNotificationIndicators();
+      if (nextMode !== "bubble" && !state.gameMode.active) liquid.invalidate(350);
       state.activeLyricIdx = -1;
       updateLiveProgressAndLyrics();
       if (nextMode === "expanded") {
@@ -1162,6 +1340,64 @@
       h: fromWinH,
     };
 
+    // 1b. Zero-resize smooth cross-fade fast path for unified notify -> pill
+    if (wasNotifyExpanded && nextMode === "pill") {
+      const targetPill = computeTargetRectForMode("pill", fromWinRect, validEdge || state.edge);
+      if (isSameWindowAndShellRect(
+        fromWinRect,
+        targetPill.toWinRect,
+        fromShellW,
+        targetPill.toShellW,
+        fromShellH,
+        targetPill.toShellH,
+        fromRadius,
+        targetPill.toR
+      )) {
+        const token = ++state.morphToken;
+        if (state.morphSettleTimer !== null) {
+          clearTimeout(state.morphSettleTimer);
+          state.morphSettleTimer = null;
+        }
+        clearViewMorphClasses();
+        state.mode = "pill";
+        els.shell.dataset.mode = "pill";
+        els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble", "mode-notify", "pulse-flash", "hover-paused");
+        els.shell.classList.add("mode-pill");
+        els.cardView.classList.add("hidden");
+        els.bubbleView.classList.add("hidden");
+        if (els.notifyView) {
+          els.notifyView.classList.remove("hidden");
+          els.notifyView.classList.add("view-morph-out");
+        }
+        els.pillView.classList.remove("hidden");
+        els.pillView.classList.add("view-morph-in");
+
+        if (state.sourceOpen) {
+          state.sourceOpen = false;
+          els.sourcePopover.classList.add("hidden");
+        }
+
+        liquid.setParams({ mode: "pill" });
+        liquid.setPaused(Boolean(state.gameMode.active));
+        liquid.invalidate(MORPH_DURATION_MS);
+        syncBackgroundLayers();
+        renderNotificationIndicators();
+        state.activeLyricIdx = -1;
+        updateLiveProgressAndLyrics();
+
+        state.crossfadeTimer = setTimeout(() => {
+          state.crossfadeTimer = null;
+          if (token !== state.morphToken) return;
+          if (els.notifyView) {
+            els.notifyView.classList.remove("view-morph-out");
+            els.notifyView.classList.add("hidden");
+          }
+          els.pillView.classList.remove("view-morph-in");
+        }, 380);
+        return;
+      }
+    }
+
     // 2. Cancel previous morph timer
     const token = ++state.morphToken;
     if (state.morphSettleTimer !== null) {
@@ -1170,19 +1406,24 @@
     }
     clearViewMorphClasses();
 
-    // 3. Switch mode & views
+    // 3. Switch mode & views (clip immediately while queueWindowBounds IPC is in flight)
+    const activeView = nextMode === "expanded" ? els.cardView : nextMode === "bubble" ? els.bubbleView : els.pillView;
+    els.shell.classList.add("is-morph-init");
+    els.shell.classList.remove("is-morphing");
     state.mode = nextMode;
     els.shell.dataset.mode = nextMode;
-    els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble");
+    els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble", "mode-notify", "pulse-flash", "hover-paused");
     els.shell.classList.add(`mode-${nextMode}`);
 
     els.pillView.classList.toggle("hidden", nextMode !== "pill");
     els.cardView.classList.toggle("hidden", nextMode !== "expanded");
     els.bubbleView.classList.toggle("hidden", nextMode !== "bubble");
+    if (els.notifyView) els.notifyView.classList.add("hidden");
+    activeView.classList.add("view-morph-pending");
     liquid.setParams({ mode: nextMode });
     // Keep LiquidGL running while morphing into bubble so onShellRect tracks the shrinking clip;
     // pause it only after the morph settles.
-    liquid.setPaused(false);
+    liquid.setPaused(Boolean(state.gameMode.active));
 
     if (nextMode !== "expanded") {
       state.sourceOpen = false;
@@ -1190,13 +1431,11 @@
     }
 
     // 4. Measure target shell size cleanly
-    els.shell.classList.add("is-morph-init");
-    els.shell.classList.remove("is-morphing");
     els.shell.style.height = "";
     els.shell.style.left = "";
     els.shell.style.top = "";
     els.shell.style.width = `${nextMode === "expanded" ? SIZES.cardBase.w : nextMode === "bubble" ? SIZES.bubble.w : SIZES.pill.w}px`;
-    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode(nextMode, fromWinRect);
+    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode(nextMode, fromWinRect, validEdge || state.edge);
 
     // 5. Compute union envelope covering both fromWinRect and toWinRect
     const envLeft = Math.min(fromWinRect.x, toWinRect.x);
@@ -1233,6 +1472,7 @@
     state.morphTargetRadius = toR;
     state.isMorphing = true;
     state.morphResizing = true;
+    syncBackgroundLayers();
     await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
     if (token !== state.morphToken) return;
     state.morphResizing = false;
@@ -1243,13 +1483,13 @@
     els.shell.classList.remove("is-morph-init");
     els.shell.classList.add("is-morphing");
 
-    // 9. Entrance animation for incoming view
-    const activeView = nextMode === "expanded" ? els.cardView : nextMode === "bubble" ? els.bubbleView : els.pillView;
+    // 9. Entrance animation for incoming view (starts after envelope bounds settle)
+    activeView.classList.remove("view-morph-pending");
     activeView.classList.add("view-morph-in");
 
     // 10. Drive WebGL2 & backdrop clip tracking at ~60Hz during morph
     liquid.invalidate(MORPH_DURATION_MS + 40);
-    syncBackgroundLayers();
+    renderNotificationIndicators();
 
     state.activeLyricIdx = -1;
     updateLiveProgressAndLyrics();
@@ -1285,7 +1525,7 @@
       clearViewMorphClasses();
       clearMorphInlineStyles();
       liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
-      if (state.mode === "bubble") {
+      if (state.mode === "bubble" || state.gameMode.active) {
         liquid.setPaused(true);
       }
       requestAnimationFrame(() => {
@@ -1293,6 +1533,7 @@
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
+        syncBackgroundLayers();
         if (state.mode === "expanded") {
           moveCardTabPill(true);
           if (state.config.showLyricsPanel) scrollActiveLyricToCenter(true);
@@ -1589,26 +1830,45 @@
     }
   }
 
-  // Hover expand / idle collapse (Dynamic Island rhythm)
+  // Hover expand / idle collapse (Dynamic Island rhythm) + notification countdown pause/resume
   function scheduleCollapse() {
     clearTimeout(state.idleCollapseTimer);
+    if (state.notification && state.notification.expanded) return;
     if (state.mode !== "expanded" || state.config.pinned || state.sourceOpen || state.isDragging) {
       return;
     }
     state.idleCollapseTimer = setTimeout(() => {
-      if (!state.isPointerInside && !state.config.pinned && !state.sourceOpen && !state.isDragging) {
+      if (!state.isPointerInside && !state.config.pinned && !state.sourceOpen && !state.isDragging && !(state.notification && state.notification.expanded)) {
         setMode("pill");
       }
     }, 2500);
   }
 
+  function pauseNotificationCountdownForHover() {
+    if (!state.notification || !state.notification.expanded) return;
+    state.notification.countdownPaused = true;
+    if (els.shell) els.shell.classList.add("hover-paused");
+  }
+
+  function resumeNotificationCountdownForHover() {
+    if (!state.notification || !state.notification.expanded) return;
+    state.notification.countdownPaused = false;
+    state.notification.countdownLastTick = performance.now();
+    if (els.shell) els.shell.classList.remove("hover-paused");
+  }
+
   els.shell.addEventListener("pointerenter", () => {
     state.isPointerInside = true;
     clearTimeout(state.idleCollapseTimer);
+    if (state.notification && state.notification.expanded) {
+      clearTimeout(state.hoverExpandTimer);
+      pauseNotificationCountdownForHover();
+      return;
+    }
     if (state.mode === "pill" && state.config.hoverExpand && !state.isDragging) {
       clearTimeout(state.hoverExpandTimer);
       state.hoverExpandTimer = setTimeout(() => {
-        if (state.isPointerInside && state.mode === "pill" && !state.isDragging) {
+        if (state.isPointerInside && state.mode === "pill" && !state.isDragging && !(state.notification && state.notification.expanded)) {
           setMode("expanded");
         }
       }, 800);
@@ -1619,8 +1879,15 @@
     state.isPointerInside = false;
     liquid.resetPointer();
     clearTimeout(state.hoverExpandTimer);
+    if (state.notification && state.notification.expanded) {
+      resumeNotificationCountdownForHover();
+      return;
+    }
     scheduleCollapse();
   });
+
+  els.shell.addEventListener("mouseenter", pauseNotificationCountdownForHover);
+  els.shell.addEventListener("mouseleave", resumeNotificationCountdownForHover);
 
   // 3D mouse-follow tilt parallax on the stage
   if (els.stage && els.stage3d) {
@@ -1671,7 +1938,8 @@
     }
 
     els.shell.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button, input, label, .header-actions, .source-pill, .lyrics-panel, .popover, .card-tabs, .quota-pane-bar, .mini-quota-tile")) return;
+      if (state.notification && state.notification.expanded) return;
+      if (e.target.closest("button, input, label, .pill-notif-dock, .notify-actions, .header-actions, .source-pill, .lyrics-panel, .popover, .card-tabs, .quota-pane-bar, .mini-quota-tile")) return;
       // In pill mode, ONLY allow dragging from the explicit top drag handle
       if (state.mode === "pill" && !e.target.closest("#pillDragHandle")) return;
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
@@ -1716,13 +1984,20 @@
       if (pendingMove) flushMove();
 
       if (!moved && state.mode === "bubble") {
-        setMode("expanded");
+        state.notification.lastBubblePointerUpAt = Date.now();
+        if (state.gameMode.active) return;
+        if (state.notification.enabled && getTotalUnreadCount() > 0) {
+          reopenLatestNotification();
+        } else {
+          setMode("expanded");
+        }
         return;
       }
 
       // Snap mini bubble gently to nearest of the 4 screen edges
       if (state.mode === "bubble" && moved) {
         const snapped = snapBubbleToNearestEdge(state.winRect.x, state.winRect.y, state.winRect.w, state.winRect.h, 6);
+        applyEdgeState(snapped.edge);
         state.winRect.x = snapped.x;
         state.winRect.y = snapped.y;
         queueWindowBounds(state.winRect, SIZES.bubble.r);
@@ -2248,6 +2523,7 @@
     state.morphTargetRadius = toR;
     state.isMorphing = true;
     state.morphResizing = true;
+    syncBackgroundLayers();
     await queueWindowBounds(envWinRect, fromRadius, PAD, initClip);
     if (token !== state.morphToken) return;
     state.morphResizing = false;
@@ -2260,7 +2536,6 @@
     if (incomingPane) incomingPane.classList.add(slideClass);
 
     liquid.invalidate(MORPH_DURATION_MS + 40);
-    syncBackgroundLayers();
 
     requestAnimationFrame(() => {
       if (token !== state.morphToken) return;
@@ -2297,6 +2572,7 @@
         els.shell.classList.remove("is-morph-init");
         liquid.resize();
         layoutBgImage();
+        syncBackgroundLayers();
         moveCardTabPill(true);
       });
     }, MORPH_DURATION_MS + 40);
@@ -2527,10 +2803,727 @@
     }
   });
 
+  // =========================================================================
+  // Anti-Risk Notification Capsule Engine (Zero-Body + 3s Pulse + 5s Merge)
+  // =========================================================================
+  function getNotificationHelper() {
+    return window.LuminaNotifications || null;
+  }
+
+  function getTotalUnreadCount() {
+    const n = state.notification;
+    if (n.totalUnreadOverride !== null) return n.totalUnreadOverride;
+    let sum = 0;
+    n.unreadMap.forEach((item) => {
+      if (item && typeof item.count === "number" && isFinite(item.count)) {
+        sum += Math.max(0, Math.floor(item.count));
+      }
+    });
+    return sum;
+  }
+
+  function getLatestUnreadItem() {
+    let latest = null;
+    state.notification.unreadMap.forEach((item) => {
+      if (!item || item.count <= 0) return;
+      if (
+        !latest ||
+        item.timestamp > latest.timestamp ||
+        (item.timestamp === latest.timestamp && (item.receivedAt || 0) >= (latest.receivedAt || 0))
+      ) {
+        latest = item;
+      }
+    });
+    return latest;
+  }
+
+  function applyNotificationAccent(resolved, updateLiquid = false) {
+    if (!resolved) return;
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--notif-rgb", resolved.rgb.join(", "));
+    rootStyle.setProperty("--notif-sec-rgb", resolved.secRgb.join(", "));
+    if (resolved.btnTop) rootStyle.setProperty("--notif-btn-top", resolved.btnTop);
+    if (resolved.btnBottom) rootStyle.setProperty("--notif-btn-bottom", resolved.btnBottom);
+
+    const helper = getNotificationHelper();
+    if (updateLiquid && helper && !state.gameMode.active) {
+      liquid.setPalette(helper.buildNotificationLiquidPalette(resolved, getEffectiveIsDark()));
+    }
+  }
+
+  function renderNotificationContent(record) {
+    const helper = getNotificationHelper();
+    if (!helper || !record) return;
+    const resolved = helper.resolveNotificationVisual(record);
+    applyNotificationAccent(resolved, state.notification.expanded);
+    helper.renderIconInto(els.notifyAppIcon, resolved, 20);
+    if (els.notifyAppName) els.notifyAppName.textContent = record.appName || "通知";
+    const count = Math.max(1, Math.floor(record.count || 1));
+    if (els.notifyCountBadge) els.notifyCountBadge.textContent = helper.formatBadgeCount(count);
+    if (els.notifyStatusText) {
+      els.notifyStatusText.textContent = count > 1 ? `${count} 条新消息` : "新消息";
+    }
+  }
+
+  function renderNotificationIndicators() {
+    const helper = getNotificationHelper();
+    const n = state.notification;
+    const total = n.enabled ? getTotalUnreadCount() : 0;
+    const latest = n.enabled ? getLatestUnreadItem() : null;
+    const countText = helper ? helper.formatBadgeCount(total) : (total > 99 ? "99+" : String(total));
+
+    if (els.shell) els.shell.classList.toggle("has-unread", total > 0);
+
+    if (total > 0) {
+      if (latest && helper && !n.expanded) {
+        applyNotificationAccent(helper.resolveNotificationVisual(latest), false);
+      }
+      if (els.pillNotifDockWrap) els.pillNotifDockWrap.classList.remove("hidden");
+      if (els.pillNotifDockIcon && helper) {
+        const resolved = helper.resolveNotificationVisual(latest);
+        helper.renderIconInto(els.pillNotifDockIcon, resolved, 15);
+      }
+      if (els.pillNotifDockCount) els.pillNotifDockCount.textContent = countText;
+      if (els.bubbleBadge) els.bubbleBadge.textContent = countText;
+    } else {
+      if (els.pillNotifDockWrap) els.pillNotifDockWrap.classList.add("hidden");
+      if (els.pillNotifDockIcon) els.pillNotifDockIcon.textContent = "";
+      if (els.pillNotifDockCount) els.pillNotifDockCount.textContent = "0";
+      if (els.bubbleBadge) els.bubbleBadge.textContent = "0";
+    }
+  }
+
+  function triggerNotificationSheenSweep() {
+    if (!els.notifySheenSweep || isReducedMotionActive()) return;
+    els.notifySheenSweep.classList.remove("sweeping");
+    void els.notifySheenSweep.offsetWidth;
+    els.notifySheenSweep.classList.add("sweeping");
+  }
+
+  function triggerNotificationMicroPulse() {
+    if (isReducedMotionActive()) return;
+    if (els.shell) {
+      els.shell.classList.add("pulse-flash");
+      clearTimeout(state.notification.pulseFlashTimer);
+      state.notification.pulseFlashTimer = setTimeout(() => {
+        if (els.shell) els.shell.classList.remove("pulse-flash");
+      }, 360);
+    }
+    if (els.notifyIconPod) {
+      els.notifyIconPod.classList.remove("pop");
+      void els.notifyIconPod.offsetWidth;
+      els.notifyIconPod.classList.add("pop");
+    }
+    if (els.notifyCountBadge) {
+      els.notifyCountBadge.classList.remove("bump");
+      void els.notifyCountBadge.offsetWidth;
+      els.notifyCountBadge.classList.add("bump");
+    }
+  }
+
+  function stopNotificationCountdown() {
+    const n = state.notification;
+    if (n.countdownRafId !== null) {
+      clearInterval(n.countdownRafId);
+      n.countdownRafId = null;
+    }
+  }
+
+  function startNotificationCountdown(durationMs) {
+    stopNotificationCountdown();
+    const n = state.notification;
+    const totalMs = Math.max(500, Math.round(durationMs !== undefined ? durationMs : n.expandDurationSec * 1000));
+    n.countdownTotalMs = totalMs;
+    n.countdownRemainingMs = totalMs;
+    n.countdownLastTick = performance.now();
+
+    if (els.notifyCountdownFill) {
+      els.notifyCountdownFill.style.transition = "none";
+      els.notifyCountdownFill.style.transform = "scaleX(1)";
+      void els.notifyCountdownFill.offsetWidth;
+      els.notifyCountdownFill.style.transition = "";
+    }
+
+    const tick = () => {
+      if (!n.expanded || state.gameMode.active) {
+        stopNotificationCountdown();
+        return;
+      }
+      const now = performance.now();
+      if (n.countdownPaused) {
+        n.countdownLastTick = now;
+        return;
+      }
+      const elapsed = Math.max(0, now - n.countdownLastTick);
+      n.countdownLastTick = now;
+      n.countdownRemainingMs = Math.max(0, n.countdownRemainingMs - elapsed);
+      const ratio = n.countdownTotalMs > 0 ? Math.max(0, Math.min(1, n.countdownRemainingMs / n.countdownTotalMs)) : 0;
+      if (els.notifyCountdownFill) {
+        els.notifyCountdownFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      }
+      if (n.countdownRemainingMs <= 0) {
+        retractNotificationCapsule(true);
+      }
+    };
+
+    n.countdownRafId = setInterval(tick, 50);
+  }
+
+  function morphShellToNotifyView(onMorphStart = null) {
+    clearTimeout(state.hoverExpandTimer);
+    clearTimeout(state.idleCollapseTimer);
+    if (state.sourceOpen) {
+      state.sourceOpen = false;
+      els.sourcePopover.classList.add("hidden");
+    }
+
+    const shouldMorph = !isReducedMotionActive();
+    if (!shouldMorph) {
+      cancelActiveMorph(false);
+      els.shell.dataset.mode = "notify";
+      els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble", "notify-exiting");
+      els.shell.classList.add("mode-notify");
+      els.pillView.classList.add("hidden");
+      els.cardView.classList.add("hidden");
+      els.bubbleView.classList.add("hidden");
+      if (els.notifyView) els.notifyView.classList.remove("hidden");
+      liquid.setParams({ mode: "notify" });
+      liquid.setPaused(Boolean(state.gameMode.active));
+      syncWindowSizeAnchoredCenter();
+      syncBackgroundLayers();
+      if (typeof onMorphStart === "function") onMorphStart();
+      return;
+    }
+
+    const fromShellW = Math.max(40, els.shell.offsetWidth || (state.winRect.w - PAD * 2));
+    const fromShellH = Math.max(40, els.shell.offsetHeight || (state.winRect.h - PAD * 2));
+    const fromRadius = parseFloat(getComputedStyle(els.shell).borderRadius) || currentRadius();
+    const curLeft = parseFloat(getComputedStyle(els.shell).left) || 0;
+    const curTop = parseFloat(getComputedStyle(els.shell).top) || 0;
+    const fromCx = state.winRect.x + state.winRect.w / 2 + curLeft;
+    const fromWinW = Math.round(fromShellW + PAD * 2);
+    const fromWinH = Math.round(fromShellH + PAD * 2);
+    const fromWinRect = {
+      x: Math.round(fromCx - fromWinW / 2),
+      y: Math.round(state.winRect.y + curTop),
+      w: fromWinW,
+      h: fromWinH,
+    };
+
+    const { toShellW, toShellH, toR, toWinRect } = computeTargetRectForMode("notify", fromWinRect);
+
+    // Zero-resize smooth cross-fade fast path for unified pill -> notify
+    if (
+      state.mode === "pill" &&
+      isSameWindowAndShellRect(fromWinRect, toWinRect, fromShellW, toShellW, fromShellH, toShellH, fromRadius, toR)
+    ) {
+      const token = ++state.morphToken;
+      if (state.morphSettleTimer !== null) {
+        clearTimeout(state.morphSettleTimer);
+        state.morphSettleTimer = null;
+      }
+      if (state.notifyExitTimer !== null) {
+        clearTimeout(state.notifyExitTimer);
+        state.notifyExitTimer = null;
+      }
+      clearViewMorphClasses();
+      els.shell.dataset.mode = "notify";
+      els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble", "notify-exiting");
+      els.shell.classList.add("mode-notify");
+      els.cardView.classList.add("hidden");
+      els.bubbleView.classList.add("hidden");
+      els.pillView.classList.remove("hidden");
+      els.pillView.classList.add("view-morph-out");
+      if (els.notifyView) {
+        els.notifyView.classList.remove("hidden");
+        els.notifyView.classList.add("view-morph-in");
+      }
+      liquid.setParams({ mode: "notify" });
+      liquid.setPaused(Boolean(state.gameMode.active));
+      liquid.invalidate(MORPH_DURATION_MS);
+      syncBackgroundLayers();
+      if (typeof onMorphStart === "function") onMorphStart();
+
+      state.crossfadeTimer = setTimeout(() => {
+        state.crossfadeTimer = null;
+        if (token !== state.morphToken) return;
+        els.pillView.classList.remove("view-morph-out");
+        els.pillView.classList.add("hidden");
+        if (els.notifyView) els.notifyView.classList.remove("view-morph-in");
+      }, 380);
+      return;
+    }
+
+    const token = ++state.morphToken;
+    if (state.morphSettleTimer !== null) {
+      clearTimeout(state.morphSettleTimer);
+      state.morphSettleTimer = null;
+    }
+    if (state.notifyExitTimer !== null) {
+      clearTimeout(state.notifyExitTimer);
+      state.notifyExitTimer = null;
+    }
+    clearViewMorphClasses();
+
+    // Clip immediately before swapping to notify view while envelope IPC is in flight
+    els.shell.classList.add("is-morph-init");
+    els.shell.classList.remove("is-morphing", "notify-exiting");
+    els.shell.dataset.mode = "notify";
+    els.shell.classList.remove("mode-pill", "mode-expanded", "mode-bubble");
+    els.shell.classList.add("mode-notify");
+    els.pillView.classList.add("hidden");
+    els.cardView.classList.add("hidden");
+    els.bubbleView.classList.add("hidden");
+    if (els.notifyView) {
+      els.notifyView.classList.remove("hidden");
+      els.notifyView.classList.add("view-morph-pending");
+    }
+
+    els.shell.style.height = "";
+    els.shell.style.left = "";
+    els.shell.style.top = "";
+    els.shell.style.width = `${SIZES.notify.w}px`;
+
+    const envLeft = Math.min(fromWinRect.x, toWinRect.x);
+    const envTop = Math.min(fromWinRect.y, toWinRect.y);
+    const envRight = Math.max(fromWinRect.x + fromWinRect.w, toWinRect.x + toWinRect.w);
+    const envBottom = Math.max(fromWinRect.y + fromWinRect.h, toWinRect.y + toWinRect.h);
+    const envWinRect = {
+      x: Math.round(envLeft),
+      y: Math.round(envTop),
+      w: Math.round(envRight - envLeft),
+      h: Math.round(envBottom - envTop),
+    };
+    const envCx = envWinRect.x + envWinRect.w / 2;
+    const fromLeft = (fromWinRect.x + fromWinRect.w / 2) - envCx;
+    const fromTop = fromWinRect.y - envWinRect.y;
+    const toLeft = (toWinRect.x + toWinRect.w / 2) - envCx;
+    const toTop = toWinRect.y - envWinRect.y;
+    const initClip = [(fromWinRect.x - envWinRect.x) + PAD, (fromWinRect.y - envWinRect.y) + PAD, fromShellW, fromShellH];
+
+    els.shell.style.width = `${fromShellW}px`;
+    els.shell.style.height = `${fromShellH}px`;
+    els.shell.style.borderRadius = `${fromRadius}px`;
+    els.shell.style.left = `${fromLeft}px`;
+    els.shell.style.top = `${fromTop}px`;
+    void els.shell.offsetWidth;
+
+    state.winRect = { ...envWinRect };
+    state.morphTargetRect = { ...toWinRect };
+    state.morphTargetRadius = toR;
+    state.isMorphing = true;
+    state.morphResizing = true;
+    syncBackgroundLayers();
+    queueWindowBounds(envWinRect, fromRadius, PAD, initClip).then(() => {
+      if (token !== state.morphToken) return;
+      state.morphResizing = false;
+      liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+
+      void els.shell.offsetWidth;
+      els.shell.classList.remove("is-morph-init");
+      els.shell.classList.add("is-morphing");
+      if (els.notifyView) {
+        els.notifyView.classList.remove("view-morph-pending");
+        els.notifyView.classList.add("view-morph-in");
+      }
+      liquid.setParams({ mode: "notify" });
+      liquid.setPaused(Boolean(state.gameMode.active));
+      liquid.invalidate(MORPH_DURATION_MS + 40);
+      if (typeof onMorphStart === "function") onMorphStart();
+
+      requestAnimationFrame(() => {
+        if (token !== state.morphToken) return;
+        els.shell.style.width = `${toShellW}px`;
+        els.shell.style.height = `${toShellH}px`;
+        els.shell.style.borderRadius = `${toR}px`;
+        els.shell.style.left = `${toLeft}px`;
+        els.shell.style.top = `${toTop}px`;
+      });
+
+      state.morphSettleTimer = setTimeout(async () => {
+        if (token !== state.morphToken) return;
+        state.morphSettleTimer = null;
+        state.morphResizing = true;
+        if (toLeft !== 0 || toTop !== 0) {
+          els.shell.classList.add("is-morph-init");
+          els.shell.classList.remove("is-morphing");
+          els.shell.style.left = "";
+          els.shell.style.top = "";
+        }
+        state.winRect = { ...toWinRect };
+        await queueWindowBounds(toWinRect, toR);
+        if (token !== state.morphToken) return;
+        state.morphResizing = false;
+        state.isMorphing = false;
+        els.shell.classList.add("is-morph-init");
+        els.shell.classList.remove("is-morphing");
+        clearViewMorphClasses();
+        clearMorphInlineStyles();
+        liquid._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+        requestAnimationFrame(() => {
+          if (token !== state.morphToken) return;
+          els.shell.classList.remove("is-morph-init");
+          liquid.resize();
+          layoutBgImage();
+          syncBackgroundLayers();
+        });
+      }, MORPH_DURATION_MS + 40);
+    });
+  }
+
+  function expandNotificationCapsule(record, isMerge = false) {
+    if (!record || state.gameMode.active || !state.notification.enabled) return;
+    const n = state.notification;
+    const wasExpanded = n.expanded;
+
+    if (!wasExpanded) {
+      n.returnMode = state.mode || "pill";
+      n.expanded = true;
+      n.countdownPaused = Boolean(state.isPointerInside);
+      if (els.shell) els.shell.classList.toggle("hover-paused", n.countdownPaused);
+    }
+
+    renderNotificationContent(record);
+    renderNotificationIndicators();
+
+    if (isMerge && wasExpanded) {
+      // Do NOT replay shell expand or sheen sweep inside merge window
+      triggerNotificationMicroPulse();
+      startNotificationCountdown(n.expandDurationSec * 1000);
+      return;
+    }
+
+    if (!wasExpanded) {
+      morphShellToNotifyView(() => {
+        triggerNotificationSheenSweep();
+        triggerNotificationMicroPulse();
+      });
+    } else {
+      triggerNotificationSheenSweep();
+      triggerNotificationMicroPulse();
+    }
+    startNotificationCountdown(n.expandDurationSec * 1000);
+  }
+
+  function retractNotificationCapsule(animated = true) {
+    const n = state.notification;
+    stopNotificationCountdown();
+    n.countdownPaused = false;
+    if (els.shell) els.shell.classList.remove("hover-paused", "pulse-flash");
+
+    if (!n.expanded) {
+      renderNotificationIndicators();
+      return;
+    }
+
+    const targetMode = state.gameMode.active ? "bubble" : (normalizeMode(n.returnMode) || state.mode || "pill");
+    setMode(targetMode, Boolean(animated) && !state.gameMode.active, state.edge);
+    if (n.expanded) {
+      n.expanded = false;
+      resolveAndApplyActiveTheme();
+    }
+    renderNotificationIndicators();
+  }
+
+  function applyNotificationsConfig(notifCfg) {
+    if (!notifCfg || typeof notifCfg !== "object") return;
+    const n = state.notification;
+    if (typeof notifCfg.enabled === "boolean") n.enabled = notifCfg.enabled;
+    if (typeof notifCfg.expandDurationSec === "number" && isFinite(notifCfg.expandDurationSec)) {
+      n.expandDurationSec = Math.max(1, Math.min(30, notifCfg.expandDurationSec));
+    }
+    if (typeof notifCfg.mergeWindowSec === "number" && isFinite(notifCfg.mergeWindowSec)) {
+      n.mergeWindowSec = Math.max(0, Math.min(60, notifCfg.mergeWindowSec));
+    }
+    if (Array.isArray(notifCfg.whitelist)) {
+      n.whitelist = notifCfg.whitelist.filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim());
+    }
+    if (!n.enabled) {
+      n.unreadMap.clear();
+      n.totalUnreadOverride = null;
+      n.activeAppId = null;
+      retractNotificationCapsule(false);
+    } else {
+      renderNotificationIndicators();
+    }
+  }
+
+  function clearNotification(appId) {
+    const n = state.notification;
+    if (appId == null) {
+      n.unreadMap.clear();
+      n.totalUnreadOverride = null;
+      n.activeAppId = null;
+      retractNotificationCapsule(false);
+      return;
+    }
+    const id = String(appId).trim();
+    if (!id) return;
+    n.unreadMap.delete(id);
+    n.totalUnreadOverride = null;
+    if (n.activeAppId === id) {
+      const next = getLatestUnreadItem();
+      n.activeAppId = next ? next.appId : null;
+      retractNotificationCapsule(true);
+    }
+    renderNotificationIndicators();
+  }
+
+  function pushNotification(rawPayload) {
+    const helper = getNotificationHelper();
+    const n = state.notification;
+    if (!helper || !n.enabled) return false;
+
+    const clean = helper.sanitizeNotificationPayload(rawPayload);
+    if (!clean) return false;
+
+    if (clean.revision !== null) {
+      if (n.lastRevision !== null && clean.revision < n.lastRevision) {
+        return false;
+      }
+      n.lastRevision = clean.revision;
+    }
+
+    const now = Date.now();
+    const existing = n.unreadMap.get(clean.appId);
+    const nextCount = clean.count !== null
+      ? clean.count
+      : (existing ? existing.count + 1 : 1);
+
+    const withinMergeWindow = Boolean(
+      existing &&
+      n.mergeWindowSec > 0 &&
+      (now - (existing.receivedAt || 0)) <= n.mergeWindowSec * 1000
+    );
+    const isMerge = clean.merged ?? (n.expanded && n.activeAppId === clean.appId && withinMergeWindow);
+
+    const record = {
+      appId: clean.appId,
+      appName: clean.appName,
+      key: clean.key || (existing ? existing.key : ""),
+      presetKey: clean.presetKey || (existing ? existing.presetKey : ""),
+      iconDataUrl: clean.iconDataUrl || (existing ? existing.iconDataUrl : ""),
+      count: Math.max(0, nextCount),
+      timestamp: clean.timestamp,
+      receivedAt: now,
+    };
+
+    if (record.count > 0) {
+      n.unreadMap.set(record.appId, record);
+      n.activeAppId = record.appId;
+    } else {
+      n.unreadMap.delete(record.appId);
+      if (n.activeAppId === record.appId) {
+        const next = getLatestUnreadItem();
+        n.activeAppId = next ? next.appId : null;
+      }
+    }
+
+    n.totalUnreadOverride = clean.totalUnread !== null ? clean.totalUnread : null;
+
+    if (state.gameMode.active) {
+      // Game mode strictly suppresses notification expansion and updates static orb badge only
+      renderNotificationIndicators();
+      return true;
+    }
+
+    if (record.count <= 0) {
+      retractNotificationCapsule(true);
+      return true;
+    }
+
+    expandNotificationCapsule(record, isMerge);
+    return true;
+  }
+
+  function updateNotificationState(rawState) {
+    const helper = getNotificationHelper();
+    const n = state.notification;
+    if (!helper || !rawState || typeof rawState !== "object") return false;
+
+    if (typeof rawState.revision === "number" && isFinite(rawState.revision)) {
+      if (n.lastRevision !== null && rawState.revision < n.lastRevision) {
+        return false;
+      }
+      n.lastRevision = rawState.revision;
+    }
+
+    const items = Array.isArray(rawState.items) ? rawState.items : null;
+    const unread = Array.isArray(rawState.unread) ? rawState.unread : null;
+    const snapshot = items ?? unread;
+    const st = rawState.status && typeof rawState.status === "object" ? rawState.status : (unread ? rawState : null);
+    if (st) {
+      applyNotificationsConfig(st);
+      if (typeof st.gameMode === "boolean") {
+        applyGameModeState({ active: st.gameMode, targetMode: state.mode, edge: state.edge });
+      }
+    }
+
+    if (!n.enabled) {
+      n.unreadMap.clear();
+      n.totalUnreadOverride = null;
+      n.activeAppId = null;
+      retractNotificationCapsule(false);
+      return true;
+    }
+
+    if (snapshot) {
+      const nextMap = new Map();
+      const now = Date.now();
+      snapshot.forEach((rawItem) => {
+        const item = helper.sanitizeNotificationItem(rawItem);
+        if (!item || item.count <= 0) return;
+        item.receivedAt = now;
+        nextMap.set(item.appId, item);
+      });
+      n.unreadMap = nextMap;
+    }
+
+    if (typeof rawState.totalUnread === "number" && isFinite(rawState.totalUnread)) {
+      n.totalUnreadOverride = Math.max(0, Math.floor(rawState.totalUnread));
+    } else if (snapshot) {
+      n.totalUnreadOverride = null;
+    }
+
+    if (n.expanded) {
+      const activeItem = n.activeAppId ? n.unreadMap.get(n.activeAppId) : null;
+      if (activeItem && activeItem.count > 0) {
+        renderNotificationContent(activeItem);
+      } else {
+        const latest = getLatestUnreadItem();
+        n.activeAppId = latest ? latest.appId : null;
+        retractNotificationCapsule(true);
+      }
+    } else {
+      const latest = getLatestUnreadItem();
+      n.activeAppId = latest ? latest.appId : null;
+    }
+
+    renderNotificationIndicators();
+    return true;
+  }
+
+  function reopenLatestNotification() {
+    if (state.gameMode.active || !state.notification.enabled) return;
+    const latest = getLatestUnreadItem();
+    if (!latest) {
+      if (state.mode === "bubble") setMode("expanded");
+      return;
+    }
+    state.notification.activeAppId = latest.appId;
+    expandNotificationCapsule(latest, false);
+  }
+
+  async function handleNotificationAction(appId, action = "dismiss") {
+    const n = state.notification;
+    const validAction = action === "open" || action === "read" ? action : "dismiss";
+    const targetAppId = appId || n.activeAppId;
+    if (!targetAppId || n.actionInFlight) {
+      if (!targetAppId) retractNotificationCapsule(true);
+      return;
+    }
+
+    const record = n.unreadMap.get(targetAppId);
+    const appName = record ? record.appName : targetAppId;
+    const a = api();
+    const bridgeFn = a
+      ? (typeof a.handleNotificationAction === "function"
+        ? a.handleNotificationAction
+        : (typeof a.handle_notification_action === "function" ? a.handle_notification_action : null))
+      : null;
+
+    if (!bridgeFn) {
+      clearNotification(targetAppId);
+      if (validAction === "open") showToast(`已模拟打开「${appName}」主窗口`);
+      else if (validAction === "read") showToast(`已将「${appName}」标为已读`);
+      else showToast(`已忽略「${appName}」通知`);
+      return;
+    }
+
+    n.actionInFlight = true;
+    try {
+      const res = await bridgeFn.call(a, targetAppId, validAction, n.lastRevision);
+      const hasNestedState = res && typeof res === "object" && res.state && typeof res.state === "object";
+      const hasFlatState = res && typeof res === "object" && Array.isArray(res.items);
+
+      if (hasNestedState) {
+        updateNotificationState(res.state);
+      } else if (hasFlatState) {
+        updateNotificationState(res);
+      } else {
+        clearNotification(targetAppId);
+      }
+
+      if (res && typeof res === "object" && (res.ok === false || (validAction === "open" && res.activated === false))) {
+        showToast(`未能激活「${appName}」主窗口`);
+      } else if (validAction === "open") {
+        showToast(`已打开「${appName}」主窗口`);
+      } else if (validAction === "dismiss") {
+        showToast(`已忽略「${appName}」通知`);
+      }
+    } catch (_) {
+      await hydrateNotificationState();
+      if (validAction === "open") {
+        showToast(`未能激活「${appName}」主窗口`);
+      }
+    } finally {
+      n.actionInFlight = false;
+    }
+  }
+
+  async function hydrateNotificationState() {
+    const a = api();
+    if (!a) return;
+    const getter = typeof a.get_notification_state === "function"
+      ? a.get_notification_state
+      : (typeof a.getNotificationState === "function" ? a.getNotificationState : null);
+    if (!getter) return;
+    try {
+      const snapshot = await getter.call(a);
+      state.notification.hydrated = true;
+      if (snapshot && typeof snapshot === "object") {
+        updateNotificationState(snapshot);
+      }
+    } catch (_) {}
+  }
+
+  if (els.notifOpenBtn) {
+    els.notifOpenBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handleNotificationAction(state.notification.activeAppId, "open");
+    });
+  }
+  if (els.notifDismissBtn) {
+    els.notifDismissBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handleNotificationAction(state.notification.activeAppId, "dismiss");
+    });
+  }
+  if (els.pillNotifDock) {
+    els.pillNotifDock.addEventListener("click", (e) => {
+      e.stopPropagation();
+      reopenLatestNotification();
+    });
+  }
+  if (els.bubbleView) {
+    els.bubbleView.addEventListener("click", (e) => {
+      if (Date.now() - state.notification.lastBubblePointerUpAt < 350) return;
+      if (state.gameMode.active) return;
+      e.stopPropagation();
+      if (state.notification.enabled && getTotalUnreadCount() > 0) {
+        reopenLatestNotification();
+      } else {
+        setMode("expanded");
+      }
+    });
+  }
+
   function applyGameModeState(payload) {
     if (!payload || typeof payload !== "object") return;
     const prevActive = Boolean(state.gameMode.active);
     const active = Boolean(payload.active);
+    const nextEdge = normalizeEdge(payload.edge);
+    if (nextEdge) applyEdgeState(nextEdge);
     state.gameMode = {
       ...state.gameMode,
       ...payload,
@@ -2539,13 +3532,24 @@
     if (els.shell) els.shell.classList.toggle("game-mode", active);
     syncProgressTimer();
 
-    if (active && !prevActive) {
-      setMode("bubble", false);
+    if (active) {
+      if (state.notification && state.notification.expanded) {
+        stopNotificationCountdown();
+        state.notification.expanded = false;
+        state.notification.countdownPaused = false;
+        if (els.shell) els.shell.classList.remove("hover-paused", "pulse-flash");
+        resolveAndApplyActiveTheme();
+      }
+      if (!prevActive || state.mode !== "bubble" || nextEdge) {
+        setMode("bubble", false, nextEdge || state.edge);
+      }
       liquid.setPaused(true);
-    } else if (!active && prevActive) {
-      const target = payload.targetMode || "pill";
-      setMode(target, false);
+      renderNotificationIndicators();
+    } else if (prevActive || payload.targetMode) {
+      const target = normalizeMode(payload.targetMode) || "pill";
+      setMode(target, false, nextEdge || state.edge);
       liquid.setPaused(target === "bubble");
+      renderNotificationIndicators();
     }
   }
 
@@ -2605,31 +3609,132 @@
       liquid.setParams(params);
     },
     setIslandMode: (mode, edge, gameMode) => {
+      const nextMode = normalizeMode(mode);
+      const nextEdge = normalizeEdge(edge);
+      if (nextEdge) applyEdgeState(nextEdge);
       if (typeof gameMode === "boolean") {
-        applyGameModeState({ active: gameMode, targetMode: mode, edge });
-      } else {
-        setMode(mode, false, edge);
+        applyGameModeState({ active: gameMode, targetMode: nextMode || state.mode, edge: state.edge });
+      } else if (nextMode) {
+        setMode(nextMode, false, state.edge);
       }
     },
     applyConfig: (cfg) => {
       if (!cfg || typeof cfg !== "object") return;
-      state.config = { ...state.config, ...cfg };
+      const merged = { ...state.config, ...cfg };
+      if (cfg.appearance && typeof cfg.appearance === "object") {
+        if (typeof cfg.appearance.bgOpacity === "number") merged.bgOpacity = cfg.appearance.bgOpacity;
+        if (typeof cfg.appearance.liquidOpacity === "number") {
+          merged.liquidOpacity = cfg.appearance.liquidOpacity;
+          merged.glassAlpha = cfg.appearance.liquidOpacity;
+        }
+        if (typeof cfg.appearance.followAlbumCover === "boolean") {
+          merged.themeMode = cfg.appearance.followAlbumCover ? "adaptive" : merged.themeMode;
+        }
+        if (typeof cfg.appearance.orbDefaultEdge === "string") applyEdgeState(cfg.appearance.orbDefaultEdge);
+      }
+      if (cfg.notifications && typeof cfg.notifications === "object") {
+        merged.notifications = {
+          ...(state.config.notifications || {}),
+          ...cfg.notifications,
+        };
+      }
+      if (cfg.gameMode && typeof cfg.gameMode === "object") {
+        merged.gameMode = {
+          ...(state.config.gameMode || {}),
+          ...cfg.gameMode,
+        };
+      }
+      state.config = merged;
       applyConfigToUI();
+    },
+    pushNotification: (payload) => pushNotification(payload),
+    updateNotificationState: (notifState) => updateNotificationState(notifState),
+    clearNotification: (appId) => clearNotification(appId),
+    simulateNotification: (presetOrPayload) => {
+      const helper = getNotificationHelper();
+      if (!helper) return false;
+      if (typeof presetOrPayload === "string") {
+        const preset = helper.APP_PRESETS[presetOrPayload] || helper.APP_PRESETS.WeChat;
+        return pushNotification({
+          appId: preset.appId,
+          appName: preset.appName,
+          key: preset.key,
+          timestamp: Date.now(),
+        });
+      }
+      if (presetOrPayload && typeof presetOrPayload === "object") {
+        return pushNotification(presetOrPayload);
+      }
+      return pushNotification({
+        appId: helper.APP_PRESETS.WeChat.appId,
+        appName: helper.APP_PRESETS.WeChat.appName,
+        key: "WeChat",
+        timestamp: Date.now(),
+      });
     },
     updateQuotas: (list) => applyQuotasUpdate(list),
     setActiveTab: (tab) => setActiveTab(tab),
-    getState: () => ({
-      mode: state.mode,
-      activeTab: state.activeTab,
-      gameMode: { ...state.gameMode },
-      reducedMotion: isReducedMotionActive(),
-      bgImageMode: state.config.bgImageMode,
-      bgOpacity: state.config.bgOpacity,
-      liquidOpacity: state.config.liquidOpacity,
-      bgRoiPill: { ...state.config.bgRoiPill },
-      bgRoiCard: { ...state.config.bgRoiCard },
-    }),
+    getState: () => {
+      const items = [];
+      state.notification.unreadMap.forEach((it) => {
+        items.push({
+          appId: it.appId,
+          appName: it.appName,
+          key: it.key || "",
+          presetKey: it.presetKey || "",
+          hasIconDataUrl: Boolean(it.iconDataUrl),
+          count: it.count,
+          timestamp: it.timestamp,
+        });
+      });
+      return {
+        mode: state.mode,
+        edge: state.edge,
+        activeTab: state.activeTab,
+        glPaused: Boolean(liquid.paused),
+        gameMode: { ...state.gameMode },
+        reducedMotion: isReducedMotionActive(),
+        bgImageMode: state.config.bgImageMode,
+        bgOpacity: state.config.bgOpacity,
+        liquidOpacity: state.config.liquidOpacity,
+        bgRoiPill: { ...state.config.bgRoiPill },
+        bgRoiCard: { ...state.config.bgRoiCard },
+        notification: {
+          enabled: state.notification.enabled,
+          expanded: state.notification.expanded,
+          activeAppId: state.notification.activeAppId,
+          lastRevision: state.notification.lastRevision,
+          totalUnread: getTotalUnreadCount(),
+          expandDurationSec: state.notification.expandDurationSec,
+          mergeWindowSec: state.notification.mergeWindowSec,
+          items,
+        },
+      };
+    },
   };
+
+  function initStandaloneIfNeeded() {
+    if (state.standaloneInitDone || api()) return;
+    state.standaloneInitDone = true;
+    applyConfigToUI();
+    renderQuotaViews();
+    renderNotificationIndicators();
+    setMode("pill", false);
+    syncVisibility();
+
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      const demo = params.get("notifyDemo");
+      if (demo === "1" || demo === "true") {
+        document.documentElement.classList.add("demo-stage");
+        setTimeout(() => {
+          if (!state.notification.expanded && !state.gameMode.active) {
+            window.FluidCloudAPI.simulateNotification("WeChat");
+          }
+        }, 550);
+      }
+    } catch (_) {}
+  }
 
   async function bootstrap() {
     if (state.bootstrapStarted) return;
@@ -2661,29 +3766,37 @@
           }).catch(() => {});
         }
       } catch (e) {}
-    } else {
+    } else if (!state.standaloneInitDone) {
       applyConfigToUI();
       renderQuotaViews();
+      renderNotificationIndicators();
     }
     if (state.bootstrapGameMode && state.bootstrapGameMode.active) {
       applyGameModeState({ ...state.bootstrapGameMode });
-    } else {
+    } else if (!state.notification.expanded) {
       setMode("pill", false);
     }
     syncVisibility();
+    await hydrateNotificationState();
     // Safety sync in case any SMTC push is missed
     setInterval(async () => {
-      const a = api();
-      if (state.windowVisible && !document.hidden && a && a.get_media_state && Date.now() - state.lastPushAt > 2200) {
+      const curApi = api();
+      if (state.windowVisible && !document.hidden && curApi && curApi.get_media_state && Date.now() - state.lastPushAt > 2200) {
         try {
-          const snap = await a.get_media_state(state.media.coverHash || "");
+          const snap = await curApi.get_media_state(state.media.coverHash || "");
           if (snap) applyMediaState(snap);
         } catch (e) {}
       }
     }, 2000);
   }
 
-  window.addEventListener("pywebviewready", bootstrap);
+  window.addEventListener("pywebviewready", () => {
+    if (!state.bootstrapStarted) bootstrap();
+    else hydrateNotificationState();
+  });
   if (api()) bootstrap();
-  else updateLiveProgressAndLyrics();
+  else {
+    initStandaloneIfNeeded();
+    updateLiveProgressAndLyrics();
+  }
 })();
