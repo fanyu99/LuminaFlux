@@ -329,17 +329,9 @@ class FluidCloudApp:
             self._push_js("__onLyricsUpdate", payload)
 
     def _on_quotas_updated(self, quotas: list[dict[str, Any]]) -> None:
-        self._push_js("__onQuotasUpdate", quotas)
+        if not self._push_js("__onQuotasUpdate", quotas):
+            self._push_js("FluidCloudAPI?.updateQuotas", quotas)
         self._push_settings_js("__onQuotasUpdate", quotas)
-        win = self.window
-        if win is not None:
-            try:
-                data = json.dumps(quotas, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-                win.evaluate_js(
-                    f"Boolean(window.FluidCloudAPI && window.FluidCloudAPI.updateQuotas && (window.FluidCloudAPI.updateQuotas({data}), true));"
-                )
-            except Exception:
-                pass
 
     def _on_quota_busy(self, event: dict[str, Any]) -> None:
         self._push_js("__onQuotaBusy", event)

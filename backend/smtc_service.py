@@ -24,6 +24,11 @@ except Exception:
     HAS_WINRT = False
 
 
+_THUMB_CACHE_MAX_ENTRIES = 24
+# Data URLs are ASCII. Bound their total payload without resizing the displayed cover.
+_THUMB_CACHE_MAX_BYTES = 16 * 1024 * 1024
+
+
 _FRIENDLY_APP_NAMES = [
     ("qqmusic", "QQ音乐"),
     ("cloudmusic", "网易云音乐"),
@@ -131,6 +136,7 @@ class SMTCService:
         self._session_tokens: list[tuple[str, Any]] = []
 
         self._thumb_cache: OrderedDict[str, str] = OrderedDict()
+        self._thumb_cache_bytes = 0
         self._last_pushed_cover_hash: str | None = None
         self._last_track_key: tuple[str, str, str, str] | None = None
         self._last_cover_hash: str = ""
@@ -373,9 +379,16 @@ class SMTCService:
                 return self._thumb_cache[cover_hash], cover_hash
             mime = _detect_image_mime(data)
             uri = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
-            self._thumb_cache[cover_hash] = uri
-            while len(self._thumb_cache) > 24:
-                self._thumb_cache.popitem(last=False)
+            uri_size = len(uri)
+            if uri_size <= _THUMB_CACHE_MAX_BYTES:
+                while self._thumb_cache and (
+                    len(self._thumb_cache) >= _THUMB_CACHE_MAX_ENTRIES
+                    or self._thumb_cache_bytes + uri_size > _THUMB_CACHE_MAX_BYTES
+                ):
+                    _, evicted = self._thumb_cache.popitem(last=False)
+                    self._thumb_cache_bytes -= len(evicted)
+                self._thumb_cache[cover_hash] = uri
+                self._thumb_cache_bytes += uri_size
             return uri, cover_hash
         except Exception:
             return "", ""

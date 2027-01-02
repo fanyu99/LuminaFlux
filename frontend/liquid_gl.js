@@ -197,6 +197,23 @@
     secondary: [1.00, 0.62, 0.12],
     accent: [0.48, 0.18, 1.00],
   };
+  const COLOR_KEYS = Object.keys(PLASMA_PALETTE);
+  const COLOR_LOCATIONS = {
+    base: "u_colorBase",
+    primary: "u_colorPrimary",
+    secondary: "u_colorSecondary",
+    accent: "u_colorAccent",
+  };
+  const SCALAR_LOCATIONS = {
+    simTime: "u_time",
+    _radius: "u_radius",
+    glassAlpha: "u_glassAlpha",
+    refract: "u_refract",
+    dispersion: "u_dispersion",
+    gloss: "u_gloss",
+    frost: "u_frost",
+  };
+  const SCALAR_UNIFORMS = Object.keys(SCALAR_LOCATIONS);
 
   function compileShader(gl, type, src) {
     const sh = gl.createShader(type);
@@ -276,6 +293,11 @@
       this.onShellRect = null;
       this._lastClipSentAt = 0;
       this._lastClipRect = { x: -9999, y: -9999, w: 0, h: 0 };
+      this._onFrame = (t) => {
+        this._frameId = null;
+        this._rafPending = false;
+        if (this._visible && !this.paused && !this._contextLost) this._frame(t);
+      };
 
       this._init();
       this._bindResize();
@@ -293,13 +315,24 @@
       if (!gl) return;
       const vs = compileShader(gl, gl.VERTEX_SHADER, VS_SRC);
       const fs = compileShader(gl, gl.FRAGMENT_SHADER, FS_SRC);
-      if (!vs || !fs) return;
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return;
+      }
 
       const prog = gl.createProgram();
       gl.attachShader(prog, vs);
       gl.attachShader(prog, fs);
       gl.linkProgram(prog);
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+      gl.detachShader(prog, vs);
+      gl.detachShader(prog, fs);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        return;
+      }
 
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -311,6 +344,9 @@
 
       this.gl = gl;
       this.prog = prog;
+      // Uniforms belong to this program and must be uploaded again after context restoration.
+      this._uniformValues = { base: [], primary: [], secondary: [], accent: [] };
+      gl.useProgram(prog);
       [
         "u_resolution", "u_time", "u_mouse", "u_rect", "u_radius",
         "u_glassAlpha", "u_refract", "u_dispersion", "u_gloss", "u_frost",
@@ -337,6 +373,8 @@
       this.canvas.addEventListener("webglcontextlost", (e) => {
         e.preventDefault();
         this._contextLost = true;
+        this.gl = null;
+        this.prog = null;
         if (this._frameId !== null) cancelAnimationFrame(this._frameId);
         this._frameId = null;
         this._rafPending = false;
@@ -352,11 +390,7 @@
     _requestFrame() {
       if (this._rafPending || !this._visible || this.paused || this._contextLost) return;
       this._rafPending = true;
-      this._frameId = requestAnimationFrame((t) => {
-        this._frameId = null;
-        this._rafPending = false;
-        if (this._visible && !this.paused && !this._contextLost) this._frame(t);
-      });
+      this._frameId = requestAnimationFrame(this._onFrame);
     }
 
     setPaused(paused) {
@@ -401,8 +435,8 @@
       ) * dpr;
       this._geometryDirty = false;
       if (this.canvas.width !== w || this.canvas.height !== h) {
-        this.canvas.width = w;
-        this.canvas.height = h;
+        if (this.canvas.width !== w) this.canvas.width = w;
+        if (this.canvas.height !== h) this.canvas.height = h;
         if (this.gl) this.gl.viewport(0, 0, w, h);
         this.invalidate();
       }
@@ -514,6 +548,39 @@
       this._requestFrame();
     }
 
+    _uploadUniforms(gl) {
+      const values = this._uniformValues;
+      const { width, height } = this.canvas;
+      if (values.width !== width || values.height !== height) {
+        gl.uniform2f(this.loc.u_resolution, width, height);
+        gl.uniform4f(this.loc.u_rect, width * 0.5, height * 0.5, width * 0.5, height * 0.5);
+        values.width = width;
+        values.height = height;
+      }
+      if (values.mouseX !== this.mouseX || values.mouseY !== this.mouseY) {
+        gl.uniform2f(this.loc.u_mouse, this.mouseX, 1.0 - this.mouseY);
+        values.mouseX = this.mouseX;
+        values.mouseY = this.mouseY;
+      }
+      for (const key of SCALAR_UNIFORMS) {
+        const value = this[key];
+        if (values[key] !== value) {
+          gl.uniform1f(this.loc[SCALAR_LOCATIONS[key]], value);
+          values[key] = value;
+        }
+      }
+      for (const key of COLOR_KEYS) {
+        const color = this.currentColors[key];
+        const uploaded = values[key];
+        if (uploaded[0] !== color[0] || uploaded[1] !== color[1] || uploaded[2] !== color[2]) {
+          gl.uniform3fv(this.loc[COLOR_LOCATIONS[key]], color);
+          uploaded[0] = color[0];
+          uploaded[1] = color[1];
+          uploaded[2] = color[2];
+        }
+      }
+    }
+
     _frame(now) {
       if (this.paused) return;
       const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
@@ -569,28 +636,8 @@
         if (this.glassAlpha <= 0.001) {
           gl.clear(gl.COLOR_BUFFER_BIT);
         } else {
-          const cx = this.canvas.width * 0.5;
-          const cy = this.canvas.height * 0.5;
-          const hw = this.canvas.width * 0.5;
-          const hh = this.canvas.height * 0.5;
-          const rad = this._radius;
-
           gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.useProgram(this.prog);
-          gl.uniform2f(this.loc.u_resolution, this.canvas.width, this.canvas.height);
-          gl.uniform1f(this.loc.u_time, this.simTime);
-          gl.uniform2f(this.loc.u_mouse, this.mouseX, 1.0 - this.mouseY);
-          gl.uniform4f(this.loc.u_rect, cx, cy, hw, hh);
-          gl.uniform1f(this.loc.u_radius, rad);
-          gl.uniform1f(this.loc.u_glassAlpha, this.glassAlpha);
-          gl.uniform1f(this.loc.u_refract, this.refract);
-          gl.uniform1f(this.loc.u_dispersion, this.dispersion);
-          gl.uniform1f(this.loc.u_gloss, this.gloss);
-          gl.uniform1f(this.loc.u_frost, this.frost);
-          gl.uniform3fv(this.loc.u_colorBase, this.currentColors.base);
-          gl.uniform3fv(this.loc.u_colorPrimary, this.currentColors.primary);
-          gl.uniform3fv(this.loc.u_colorSecondary, this.currentColors.secondary);
-          gl.uniform3fv(this.loc.u_colorAccent, this.currentColors.accent);
+          this._uploadUniforms(gl);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
       }
@@ -599,7 +646,7 @@
       const mouseMoving =
         Math.abs(this.targetMouseX - this.mouseX) > 0.0001 ||
         Math.abs(this.targetMouseY - this.mouseY) > 0.0001;
-      const colorsMoving = ["base", "primary", "secondary", "accent"].some((key) =>
+      const colorsMoving = COLOR_KEYS.some((key) =>
         this.currentColors[key].some((value, index) => Math.abs(value - this.targetColors[key][index]) > 0.0001)
       );
       if ((this.liquidDynamic && this.glassAlpha > 0.001) || mouseMoving || colorsMoving || now < this._transitionUntil) {

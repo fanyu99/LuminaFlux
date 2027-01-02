@@ -13,6 +13,7 @@ function renderer() {
   let draws = 0;
   let rectReads = 0;
   let styleReads = 0;
+  const uniforms = new Map();
   const frames = new Map();
   const events = {};
   const shell = {
@@ -23,6 +24,14 @@ function renderer() {
   const gl = new Proxy({}, {
     get(target, key) {
       if (key === 'getShaderParameter' || key === 'getProgramParameter') return () => true;
+      if (key === 'getUniformLocation') return (_program, name) => name;
+      if (String(key).startsWith('uniform')) {
+        return (name, ...values) => {
+          const writes = uniforms.get(name) || [];
+          writes.push(Array.isArray(values[0]) ? Array.from(values[0]) : values);
+          uniforms.set(name, writes);
+        };
+      }
       if (key === 'drawArrays') return () => draws++;
       if (String(key).startsWith('create')) return () => ({});
       return () => 1;
@@ -44,7 +53,7 @@ function renderer() {
   vm.runInNewContext(fs.readFileSync(path.join(sourceRoot, 'frontend/liquid_gl.js'), 'utf8'), context);
   const liquid = new context.window.LiquidGL(canvas, shell);
   return {
-    liquid, events, shell,
+    liquid, events, shell, uniforms,
     advance(milliseconds, hz = 120) {
       const end = now + milliseconds;
       while (now + 1000 / hz <= end + 0.001) {
@@ -64,6 +73,27 @@ test('visible dynamics retain a draw on every 120 Hz frame while paused', () => 
   r.advance(1000);
   assert.equal(r.metrics().draws, 120);
   assert.ok(r.metrics().styleReads <= 3);
+});
+
+test('stationary WebGL uniforms upload once while time and drawing retain 120 Hz', () => {
+  const r = renderer();
+  r.advance(1000);
+  assert.equal(r.metrics().draws, 120);
+  assert.equal(r.uniforms.size, 14);
+  for (const [name, writes] of r.uniforms) {
+    assert.equal(writes.length, name === 'u_time' ? 120 : 1, name);
+  }
+
+  r.shell.offsetWidth = 400;
+  r.liquid.invalidate();
+  r.liquid.setPointer(80, 40);
+  r.liquid.setParams({ gloss: 0.5 });
+  r.liquid.setPalette({ base: [0.2, 0.3, 0.4] }, true);
+  r.advance(1000 / 120);
+  assert.deepEqual(r.uniforms.get('u_resolution').at(-1), [400, 54]);
+  assert.equal(r.uniforms.get('u_mouse').length, 2);
+  assert.deepEqual(r.uniforms.get('u_gloss').at(-1), [0.5]);
+  assert.deepEqual(r.uniforms.get('u_colorBase').at(-1), [0.2, 0.3, 0.4]);
 });
 
 test('hidden renderer cancels pending work and resumes without catch-up', () => {
@@ -107,9 +137,11 @@ test('WebGL context loss stops drawing until restoration', () => {
   const before = r.metrics().draws;
   r.advance(1000);
   assert.equal(r.metrics().draws, before);
+  r.uniforms.clear();
   r.events.webglcontextrestored();
   r.advance(100);
   assert.ok(r.metrics().draws > before);
+  assert.equal(r.uniforms.size, 14);
 });
 
 test('paused renderer cancels frames and clears canvas until resumed', () => {

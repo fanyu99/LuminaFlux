@@ -281,14 +281,14 @@ def main():
         report['checks'].append({'name': name, 'passed': bool(condition)})
         print('CHECK ' + name + ' ' + str(bool(condition)), flush=True)
 
-    def capture(name):
+    def capture(name, target=window):
         print('CAPTURE ' + name, flush=True)
         from System import Action
         tasks = []
         def on_ui():
-            core = window.native.browser.webview.CoreWebView2
+            core = target.native.browser.webview.CoreWebView2
             tasks.append(core.CallDevToolsProtocolMethodAsync('Page.captureScreenshot', '{"format":"png"}'))
-        window.native.Invoke(Action(on_ui))
+        target.native.Invoke(Action(on_ui))
         deadline = time.monotonic() + 10
         while not tasks[0].IsCompleted:
             if time.monotonic() > deadline:
@@ -349,7 +349,10 @@ def main():
                 check('resume restores normal memory target', native_state()['memory_target'] == 'Normal')
         else:
             check(name + ' correct mode', evaluate('window.FluidCloudAPI.getState().mode') == mode)
-            check(name + ' has animation frames', metrics['frames'] > args.seconds * 20)
+            if mode == 'bubble':
+                check(name + ' leaves WebGL paused', evaluate('window.FluidCloudAPI.getState().glPaused'))
+            else:
+                check(name + ' has animation frames', metrics['frames'] > args.seconds * 20)
         check(name + ' no JavaScript errors', not metrics['errors'])
 
     def run():
@@ -395,9 +398,13 @@ def main():
                 time.sleep(.6)
                 capture(mode)
             app._handle_tray_command('open_settings')
+            settings = app.settings_window
+            if settings is None or not settings.events.loaded.wait(15):
+                raise RuntimeError('Settings WebView2 did not load')
+            check('settings opens through tray command', settings.evaluate_js("Boolean(document.getElementById('windowShell'))"))
+            settings.evaluate_js("const s = document.createElement('style'); s.textContent = '* { animation: none !important; transition: none !important; }'; document.head.appendChild(s); true")
             time.sleep(.6)
-            check('settings opens through tray command', evaluate("!document.getElementById('settingsPopover').classList.contains('hidden')"))
-            capture('settings')
+            capture('settings', settings)
         except Exception:
             report['errors'].append(traceback.format_exc())
             traceback.print_exc()

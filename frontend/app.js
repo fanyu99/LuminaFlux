@@ -1737,6 +1737,8 @@
       state.pendingSeekUntil = 0;
     }
 
+    const coverBackgroundChanged = preservedCover !== state.media.cover ||
+      Boolean(snap.connected ?? state.media.connected) !== Boolean(state.media.connected);
     state.media = {
       ...state.media,
       ...snap,
@@ -1768,7 +1770,7 @@
     setCover(els.cardCover, els.cardCoverFallback, state.media.cover);
     setCover(els.bubbleCover, els.bubbleCoverFallback, state.media.cover);
     updateCoverPaletteAsync(connected ? state.media.cover : "", state.media.coverHash);
-    if (state.config.bgImageMode === "cover") syncBackgroundLayers();
+    if (coverBackgroundChanged && state.config.bgImageMode === "cover") syncBackgroundLayers();
 
     updatePlayUI(effectivePlaying);
 
