@@ -1150,9 +1150,13 @@ function renderNotificationSettings() {
   };
   const [title, hint] = state.notificationCheckFailed ? ["检查失败", "请重新检查通知监听状态。"] :
     (!api() ? ["未连接", "请在 LuminaFlux 桌面端管理通知。"] : (statuses[listener] || statuses.idle));
+  const sourceHint =
+    listening && (info?.listenerSource === "eventlog" || info?.listenerSource === "wpndb")
+      ? "已通过 Windows 推送日志监听通知元数据。"
+      : hint;
   $("notificationStatusBadge").textContent = title;
   $("notificationStatusBadge").classList.toggle("active", listening && !state.notificationCheckFailed);
-  $("notificationStatusHint").textContent = state.gameModeStatus.active && listening ? "游戏模式下仅显示角标。" : hint;
+  $("notificationStatusHint").textContent = state.gameModeStatus.active && listening ? "游戏模式下仅显示角标。" : sourceHint;
   $("notificationStatusHint").hidden = !$("notificationStatusHint").textContent;
   $("openNotificationAccessSettings").hidden = listener !== "denied";
   $("chkNotifications").checked = config.enabled !== false;
