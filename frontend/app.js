@@ -71,8 +71,9 @@
     lyricsContent: document.getElementById("lyricsContent"),
     lyricsToggleBtn: document.getElementById("lyricsToggleBtn"),
 
+    progressWrap: document.getElementById("progressWrap"),
     progressBarTrack: document.getElementById("progressBarTrack"),
-    progressFill: document.getElementById("progressFill"),
+    progressTooltip: document.getElementById("progressTooltip"),
     progressSeek: document.getElementById("progressSeek"),
     timeCurrent: document.getElementById("timeCurrent"),
     timeDuration: document.getElementById("timeDuration"),
@@ -246,6 +247,9 @@
       isPlaying: false,
       position: 0,
       duration: 0,
+      startTime: 0,
+      minSeekTime: 0,
+      maxSeekTime: 0,
       lastUpdatedMs: Date.now(),
       playbackRate: 1.0,
       controls: { play: false, pause: false, toggle: false, next: false, prev: false, seek: false },
@@ -279,6 +283,10 @@
     isPointerInside: false,
     isDragging: false,
     isSeeking: false,
+    canSeek: false,
+    seekPreviewSec: 0,
+    pendingSeekTarget: null,
+    pendingSeekUntil: 0,
 
     // Morph state
     isMorphing: false,
@@ -1673,12 +1681,45 @@
     );
     const preservedCover = canKeepCover ? state.media.cover : (snap.cover || "");
     const nextCoverHash = snap.coverHash !== undefined ? snap.coverHash : (canKeepCover ? state.media.coverHash : "");
+
+    // Compute provisional track key before merging to clear pending seek on track change
+    const provisionalKey = lyricTrackKey({
+      title: snap.title !== undefined ? snap.title : state.media.title,
+      artist: snap.artist !== undefined ? snap.artist : state.media.artist,
+      album: snap.album !== undefined ? snap.album : state.media.album,
+    });
+    const isTrackChanging = prevKey !== provisionalKey;
+    if (isTrackChanging) {
+      resetSeekUiState();
+    }
+
+    // Optimistic anti-revert guard for SMTC seek (FluentFlyout-style timeline lock)
+    let mergedPosition = snap.position !== undefined ? snap.position : state.media.position;
+    let mergedLastUpdatedMs = snap.lastUpdatedMs !== undefined ? snap.lastUpdatedMs : state.media.lastUpdatedMs;
+    if (!isTrackChanging && state.pendingSeekTarget !== null && Date.now() < state.pendingSeekUntil) {
+      const rate = snap.playbackRate || state.media.playbackRate || 1.0;
+      const elapsed = effectivePlaying ? Math.max(0, (Date.now() - state.media.lastUpdatedMs) / 1000) : 0;
+      const expectedPos = state.pendingSeekTarget + elapsed * rate;
+      if (Math.abs((Number(snap.position) || 0) - expectedPos) <= 1.5) {
+        state.pendingSeekTarget = null;
+        state.pendingSeekUntil = 0;
+      } else {
+        mergedPosition = state.media.position;
+        mergedLastUpdatedMs = state.media.lastUpdatedMs;
+      }
+    } else if (state.pendingSeekTarget !== null) {
+      state.pendingSeekTarget = null;
+      state.pendingSeekUntil = 0;
+    }
+
     state.media = {
       ...state.media,
       ...snap,
       cover: preservedCover,
       coverHash: nextCoverHash,
       isPlaying: effectivePlaying,
+      position: mergedPosition,
+      lastUpdatedMs: mergedLastUpdatedMs,
     };
     const nextKey = lyricTrackKey(state.media);
     if (prevKey !== nextKey) {
@@ -1716,10 +1757,15 @@
     els.prevBtn.classList.toggle("disabled", !(connected && c.prev));
     els.nextBtn.classList.toggle("disabled", !(connected && c.next));
 
-    // Only enable seek slider when the active media app natively supports SMTC seek
+    // Only enable seek slider & clickable lyrics when the active media app natively supports SMTC seek
     const canSeek = Boolean(connected && c.seek && state.media.duration > 0);
-    els.progressSeek.classList.toggle("hidden", !canSeek);
-    els.progressBarTrack.title = canSeek ? "拖动调整播放进度" : "当前音源未向 SMTC 开放进度拖动（仅实时同步）";
+    state.canSeek = canSeek;
+    if (els.progressSeek) els.progressSeek.disabled = !canSeek;
+    if (els.lyricsPanel) els.lyricsPanel.classList.toggle("can-seek", canSeek);
+    els.progressBarTrack.title = canSeek
+      ? "点击或拖动调整播放进度（点击歌词也可跳转）"
+      : "当前音源未向 SMTC 开放进度拖动（仅实时同步）";
+    if (!canSeek && els.progressTooltip) els.progressTooltip.classList.add("hidden");
 
     if (state.sourceOpen) renderSourceList();
     updateLiveProgressAndLyrics();
@@ -1773,6 +1819,9 @@
       const div = document.createElement("div");
       div.className = "lyric-line";
       div.dataset.idx = String(idx);
+      if (typeof line.t === "number" && isFinite(line.t)) {
+        div.dataset.time = String(line.t);
+      }
       div.textContent = line.text;
       els.lyricsContent.appendChild(div);
       state.lyricNodes.push(div);
@@ -1790,27 +1839,39 @@
     return dur > 0 ? Math.min(dur, pos) : pos;
   }
 
-  function updateLiveProgressAndLyrics() {
-    if (!state.windowVisible || document.hidden) return;
-    const dur = Math.max(0, state.media.duration || 0);
-    const pos = getLivePosition();
-    const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
-
-    if (state.mode === "expanded") {
-      if (!state.isSeeking) {
-        const width = pct.toFixed(2) + "%";
-        if (els.progressFill.style.width !== width) els.progressFill.style.width = width;
-        if (Number(els.progressSeek.value) !== pct) els.progressSeek.value = pct;
-      }
-      setTextIfChanged(els.timeCurrent, formatTime(pos));
-      setTextIfChanged(els.timeDuration, formatTime(dur));
-    } else if (state.mode === "bubble") {
-      const offset = (BUBBLE_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
-      if (els.bubbleProgressRing.style.strokeDashoffset !== offset) {
-        els.bubbleProgressRing.style.strokeDashoffset = offset;
-      }
+  function clampSeekSeconds(sec) {
+    const dur = Math.max(0, Number(state.media.duration) || 0);
+    const minSeek = Math.max(0, Number(state.media.minSeekTime) || 0);
+    const rawMax = Number(state.media.maxSeekTime) || 0;
+    const maxSeek = rawMax > minSeek ? rawMax : dur;
+    const value = Number(sec) || 0;
+    if (maxSeek > minSeek) {
+      return Math.max(minSeek, Math.min(maxSeek, value));
     }
+    return Math.max(0, value);
+  }
 
+  function resetSeekUiState() {
+    state.isSeeking = false;
+    state.pendingSeekTarget = null;
+    state.pendingSeekUntil = 0;
+    if (els.progressSeek) els.progressSeek.classList.remove("is-seeking");
+    if (els.progressTooltip) els.progressTooltip.classList.add("hidden");
+  }
+
+  function updateProgressTooltip(ratio, seconds) {
+    if (!els.progressTooltip || !els.progressBarTrack || !state.canSeek) return;
+    const clampedRatio = Math.max(0, Math.min(1, ratio));
+    els.progressTooltip.textContent = formatTime(seconds);
+    els.progressTooltip.classList.remove("hidden");
+    const trackRect = els.progressBarTrack.getBoundingClientRect();
+    const tipHalf = (els.progressTooltip.offsetWidth || 38) / 2;
+    const rawX = clampedRatio * trackRect.width;
+    const clampedX = Math.max(tipHalf, Math.min(trackRect.width - tipHalf, rawX));
+    els.progressTooltip.style.left = `${clampedX.toFixed(1)}px`;
+  }
+
+  function syncLyricsToPosition(pos, instant = false) {
     if (state.mode === "bubble") return;
     // Synced lyrics ONLY in pill (single line) & card (inline + rolling panel); NEVER in bubble!
     const lines = state.lyrics.lines || [];
@@ -1840,7 +1901,7 @@
             const current = state.lyricNodes[idx];
             if (current) current.classList.add("active");
             state.highlightedLyricIdx = idx;
-            scrollActiveLyricToCenter(false);
+            scrollActiveLyricToCenter(instant);
           }
         }
       }
@@ -1853,15 +1914,80 @@
     }
   }
 
+  function commitSeek(targetSec) {
+    if (!state.media.connected) return;
+    if (!state.canSeek) {
+      showToast("当前音源未向 SMTC 开放进度调节");
+      return;
+    }
+    const dur = Math.max(0, state.media.duration || 0);
+    const clampedSec = clampSeekSeconds(targetSec);
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (clampedSec / dur) * 100)) : 0;
+
+    // Optimistic update + anti-revert lock (FluentFlyout-style)
+    state.media.position = clampedSec;
+    state.media.lastUpdatedMs = Date.now();
+    state.pendingSeekTarget = clampedSec;
+    state.pendingSeekUntil = Date.now() + 1200;
+
+    if (els.progressSeek) els.progressSeek.value = pct.toFixed(2);
+    setTextIfChanged(els.timeCurrent, formatTime(clampedSec));
+    syncLyricsToPosition(clampedSec, true);
+
+    const a = api();
+    if (!a || !a.seek_to) return;
+    a.seek_to(clampedSec)
+      .then((res) => {
+        if (res && res.ok === false) {
+          state.pendingSeekTarget = null;
+          state.pendingSeekUntil = 0;
+          if (res.reason === "unsupported") {
+            showToast("当前音源未向 SMTC 开放进度调节");
+          } else {
+            showToast("进度跳转未生效");
+          }
+          updateLiveProgressAndLyrics();
+        }
+      })
+      .catch(() => {
+        state.pendingSeekTarget = null;
+        state.pendingSeekUntil = 0;
+        updateLiveProgressAndLyrics();
+      });
+  }
+
+  function updateLiveProgressAndLyrics() {
+    if (!state.windowVisible || document.hidden) return;
+    const dur = Math.max(0, state.media.duration || 0);
+    const pos = getLivePosition();
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+
+    if (state.mode === "expanded") {
+      if (state.isSeeking) return;
+      if (els.progressSeek && Math.abs((Number(els.progressSeek.value) || 0) - pct) > 0.05) {
+        els.progressSeek.value = pct.toFixed(2);
+      }
+      setTextIfChanged(els.timeCurrent, formatTime(pos));
+      setTextIfChanged(els.timeDuration, formatTime(dur));
+    } else if (state.mode === "bubble") {
+      const offset = (BUBBLE_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+      if (els.bubbleProgressRing.style.strokeDashoffset !== offset) {
+        els.bubbleProgressRing.style.strokeDashoffset = offset;
+      }
+    }
+
+    syncLyricsToPosition(pos, false);
+  }
+
   // Hover expand / idle collapse (Dynamic Island rhythm) + notification countdown pause/resume
   function scheduleCollapse() {
     clearTimeout(state.idleCollapseTimer);
     if (state.notification && state.notification.expanded) return;
-    if (state.mode !== "expanded" || state.config.pinned || state.sourceOpen || state.isDragging) {
+    if (state.mode !== "expanded" || state.config.pinned || state.sourceOpen || state.isDragging || state.isSeeking) {
       return;
     }
     state.idleCollapseTimer = setTimeout(() => {
-      if (!state.isPointerInside && !state.config.pinned && !state.sourceOpen && !state.isDragging && !(state.notification && state.notification.expanded)) {
+      if (!state.isPointerInside && !state.config.pinned && !state.sourceOpen && !state.isDragging && !state.isSeeking && !(state.notification && state.notification.expanded)) {
         setMode("pill");
       }
     }, 2500);
@@ -1962,7 +2088,7 @@
 
     els.shell.addEventListener("pointerdown", (e) => {
       if (state.notification && state.notification.expanded) return;
-      if (e.target.closest("button, input, label, .pill-notif-dock, .notify-actions, .header-actions, .source-pill, .lyrics-panel, .popover, .card-tabs, .quota-pane-bar, .mini-quota-tile")) return;
+      if (e.target.closest("button, input, label, range-slider, .progress-wrap, .pill-notif-dock, .notify-actions, .header-actions, .source-pill, .lyrics-panel, .popover, .card-tabs, .quota-pane-bar, .mini-quota-tile")) return;
       // In pill mode, ONLY allow dragging from the explicit top drag handle
       if (state.mode === "pill" && !e.target.closest("#pillDragHandle")) return;
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
@@ -2743,19 +2869,93 @@
     }
   });
 
-  // Seek slider (active only if SMTC exposes seek)
-  els.progressSeek.addEventListener("pointerdown", () => { state.isSeeking = true; });
+  // Seek slider (range-slider-element, active only when SMTC exposes seek)
+  function finishSeeking(shouldCommit, rawPct = null) {
+    if (!state.isSeeking) return;
+    state.isSeeking = false;
+    els.progressSeek.classList.remove("is-seeking");
+    if (els.progressTooltip) els.progressTooltip.classList.add("hidden");
+    if (shouldCommit) {
+      const dur = Math.max(0, state.media.duration || 0);
+      const targetSec = rawPct !== null ? (rawPct / 100) * dur : state.seekPreviewSec;
+      commitSeek(targetSec);
+    } else {
+      updateLiveProgressAndLyrics();
+    }
+    if (!state.isPointerInside) scheduleCollapse();
+  }
+
+  els.progressBarTrack.addEventListener("pointermove", (e) => {
+    if (!state.canSeek || state.isSeeking) return;
+    const rect = els.progressSeek.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const sec = clampSeekSeconds(ratio * (state.media.duration || 0));
+    updateProgressTooltip(ratio, sec);
+  });
+  els.progressBarTrack.addEventListener("pointerleave", () => {
+    if (!state.isSeeking && els.progressTooltip) {
+      els.progressTooltip.classList.add("hidden");
+    }
+  });
+  els.progressBarTrack.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!state.canSeek && state.media.connected) {
+      showToast("当前音源未向 SMTC 开放进度调节");
+    }
+  });
+
+  els.progressSeek.addEventListener("pointerdown", () => {
+    if (!state.canSeek) return;
+    state.isSeeking = true;
+    state.seekPreviewSec = getLivePosition();
+    clearTimeout(state.idleCollapseTimer);
+    els.progressSeek.classList.add("is-seeking");
+  });
   els.progressSeek.addEventListener("input", (e) => {
-    const pct = parseFloat(e.target.value) || 0;
-    els.progressFill.style.width = `${pct}%`;
-    els.timeCurrent.textContent = formatTime((pct / 100) * (state.media.duration || 0));
+    if (!state.canSeek) return;
+    const pct = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
+    const dur = Math.max(0, state.media.duration || 0);
+    const previewSec = clampSeekSeconds((pct / 100) * dur);
+    state.seekPreviewSec = previewSec;
+    setTextIfChanged(els.timeCurrent, formatTime(previewSec));
+    updateProgressTooltip(pct / 100, previewSec);
+    syncLyricsToPosition(previewSec, true);
   });
   els.progressSeek.addEventListener("change", (e) => {
-    const pct = parseFloat(e.target.value) || 0;
-    const sec = (pct / 100) * (state.media.duration || 0);
-    state.isSeeking = false;
-    const a = api();
-    if (a && a.seek_to) a.seek_to(sec).catch(() => {});
+    if (!state.canSeek) {
+      finishSeeking(false);
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
+    if (state.isSeeking) {
+      finishSeeking(true, pct);
+    } else {
+      // Keyboard stepUp/stepDown fires change without pointerdown
+      const dur = Math.max(0, state.media.duration || 0);
+      commitSeek((pct / 100) * dur);
+    }
+  });
+  window.addEventListener("pointerup", () => {
+    if (state.isSeeking) {
+      finishSeeking(true, parseFloat(els.progressSeek.value) || 0);
+    }
+  });
+  window.addEventListener("pointercancel", () => {
+    if (state.isSeeking) finishSeeking(false);
+  });
+
+  // Click a lyric line to jump playback position
+  els.lyricsContent.addEventListener("click", (e) => {
+    const lineEl = e.target.closest(".lyric-line[data-time]");
+    if (!lineEl || !state.media.connected) return;
+    e.stopPropagation();
+    if (!state.canSeek) {
+      showToast("当前音源未向 SMTC 开放进度调节");
+      return;
+    }
+    const t = parseFloat(lineEl.dataset.time);
+    if (isFinite(t)) commitSeek(t);
   });
 
   // Background image resize observer

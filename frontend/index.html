@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LuminaFlux</title>
   <link rel="icon" type="image/webp" href="../assets/luminaflux.webp" />
+  <link rel="stylesheet" href="vendor/range-slider-element.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -131,10 +132,10 @@
           </div>
 
           <!-- Progress Bar (read-only when source SMTC does not expose seek) -->
-          <div class="progress-wrap depth-layer layer-z18">
-            <div id="progressBarTrack" class="progress-track" title="当前音源未向 SMTC 开放进度拖动">
-              <div id="progressFill" class="progress-fill"></div>
-              <input id="progressSeek" type="range" min="0" max="100" step="0.1" value="0" class="progress-seek hidden" aria-label="播放进度" />
+          <div id="progressWrap" class="progress-wrap depth-layer layer-z18">
+            <div id="progressBarTrack" class="progress-track-wrap" title="当前音源未向 SMTC 开放进度拖动">
+              <div id="progressTooltip" class="progress-tooltip hidden" aria-hidden="true">00:00</div>
+              <range-slider id="progressSeek" class="progress-slider" min="0" max="100" step="0.1" value="0" disabled aria-label="播放进度"></range-slider>
             </div>
             <div class="progress-times">
               <span id="timeCurrent">00:00</span>
@@ -252,6 +253,7 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
+  <script src="vendor/range-slider-element.js"></script>
   <script src="liquid_gl.js"></script>
   <script src="notifications.js"></script>
   <script src="app.js"></script>

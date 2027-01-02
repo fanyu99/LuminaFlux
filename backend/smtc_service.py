@@ -74,6 +74,9 @@ def _empty_snapshot(locked_app_id: str | None = None, sessions: list[dict[str, A
         "isPlaying": False,
         "position": 0.0,
         "duration": 0.0,
+        "startTime": 0.0,
+        "minSeekTime": 0.0,
+        "maxSeekTime": 0.0,
         "lastUpdatedMs": int(time.time() * 1000),
         "playbackRate": 1.0,
         "controls": {
@@ -509,12 +512,30 @@ class SMTCService:
 
         position = 0.0
         duration = 0.0
+        start_time = 0.0
+        min_seek = 0.0
+        max_seek = 0.0
         last_updated_ms = int(time.time() * 1000)
         try:
             tl = target.get_timeline_properties()
             if tl:
                 position = max(0.0, float(tl.position.total_seconds()))
                 duration = max(0.0, float(tl.end_time.total_seconds()))
+                try:
+                    start_time = max(0.0, float(tl.start_time.total_seconds()))
+                except Exception:
+                    start_time = 0.0
+                try:
+                    min_seek = max(0.0, float(tl.min_seek_time.total_seconds()))
+                except Exception:
+                    min_seek = 0.0
+                try:
+                    raw_max_seek = float(tl.max_seek_time.total_seconds())
+                except Exception:
+                    raw_max_seek = 0.0
+                max_seek = raw_max_seek if raw_max_seek > min_seek else duration
+                if duration > 0:
+                    position = min(duration, position)
                 last_updated_ms = _datetime_to_epoch_ms(tl.last_updated_time)
         except Exception:
             pass
@@ -533,6 +554,9 @@ class SMTCService:
             "isPlaying": is_playing,
             "position": round(position, 3),
             "duration": round(duration, 3),
+            "startTime": round(start_time, 3),
+            "minSeekTime": round(min_seek, 3),
+            "maxSeekTime": round(max_seek, 3),
             "lastUpdatedMs": last_updated_ms,
             "playbackRate": rate,
             "controls": controls,
@@ -666,22 +690,53 @@ class SMTCService:
     def seek_to(self, seconds: float) -> dict[str, Any]:
         async def _act() -> dict[str, Any]:
             if not self._mgr:
-                return {"ok": False}
+                return {"ok": False, "reason": "unsupported"}
             s = self._pick_active_session(list(self._mgr.get_sessions() or []), self._mgr.get_current_session())
             if not s:
-                return {"ok": False}
+                return {"ok": False, "reason": "unsupported"}
             info = s.get_playback_info()
             if not (info and info.controls and info.controls.is_playback_position_enabled):
                 return {"ok": False, "reason": "unsupported"}
-            ticks = max(0, int(round(float(seconds) * 10_000_000)))
+            min_sec = 0.0
+            end_sec = 0.0
+            max_sec = 0.0
+            try:
+                tl = s.get_timeline_properties()
+                if tl:
+                    try:
+                        min_sec = max(0.0, float(tl.min_seek_time.total_seconds()))
+                    except Exception:
+                        min_sec = 0.0
+                    try:
+                        end_sec = max(0.0, float(tl.end_time.total_seconds()))
+                    except Exception:
+                        end_sec = 0.0
+                    try:
+                        raw_max = float(tl.max_seek_time.total_seconds())
+                    except Exception:
+                        raw_max = 0.0
+                    max_sec = raw_max if raw_max > min_sec else end_sec
+            except Exception:
+                pass
+            target_sec = float(seconds)
+            if max_sec > min_sec:
+                target_sec = max(min_sec, min(max_sec, target_sec))
+            else:
+                target_sec = max(0.0, target_sec)
+            ticks = max(0, int(round(target_sec * 10_000_000)))
             try:
                 ok = bool(await s.try_change_playback_position_async(ticks))
             except Exception:
                 ok = False
-            asyncio.create_task(self._follow_up_refresh((0.12, 0.35)))
-            return {"ok": ok}
+            rounded_pos = round(target_sec, 3)
+            if ok:
+                with self._lock:
+                    self._last_snapshot["position"] = rounded_pos
+                    self._last_snapshot["lastUpdatedMs"] = int(time.time() * 1000)
+                asyncio.create_task(self._follow_up_refresh((0.15, 0.45)))
+            return {"ok": ok, "position": rounded_pos, "reason": "" if ok else "rejected"}
 
-        return self._run_coro(_act()) or {"ok": False}
+        return self._run_coro(_act()) or {"ok": False, "reason": "rejected"}
 
     def select_source(self, app_id: str | None) -> dict[str, Any]:
         self._locked_app_id = app_id if app_id else None
