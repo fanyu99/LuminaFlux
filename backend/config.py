@@ -45,6 +45,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "showLyricsPanel": False,
     "hoverExpand": True,
     "floatEnabled": True,
+    "shakeToSkip": True,
     "reducedMotion": False,
     "gameMode": {
         "autoDetectFullscreen": True,
@@ -402,6 +403,7 @@ def normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     cfg["showLyricsPanel"] = bool(cfg.get("showLyricsPanel", False))
     cfg["hoverExpand"] = bool(cfg.get("hoverExpand", True))
     cfg["floatEnabled"] = bool(cfg.get("floatEnabled", True))
+    cfg["shakeToSkip"] = bool(cfg.get("shakeToSkip", True))
     cfg["reducedMotion"] = bool(cfg.get("reducedMotion", False))
     cfg.pop("orbDefaultEdge", None)
 

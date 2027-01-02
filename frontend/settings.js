@@ -98,6 +98,7 @@ const DEFAULT_CONFIG = {
   showLyricsPanel: false,
   hoverExpand: true,
   floatEnabled: true,
+  shakeToSkip: true,
   reducedMotion: false,
   notifications: { enabled: true, whitelist: DEFAULT_NOTIFICATION_APPS },
   gameMode: {
@@ -855,6 +856,10 @@ $("chkFloat").addEventListener("change", () => {
   if (!on) stage3d.style.transform = "rotateX(0deg) rotateY(0deg)";
   persistConfig({ floatEnabled: on }, true);
   applyAppearanceVisuals();
+});
+
+$("chkShakeToSkip").addEventListener("change", () => {
+  persistConfig({ shakeToSkip: $("chkShakeToSkip").checked }, true);
 });
 
 $("resetOpticsBtn").addEventListener("click", () => {
@@ -2045,6 +2050,7 @@ async function hydrateAll({ immediatePalette = false } = {}) {
   $("chkDynamic").checked = Boolean(c.liquidDynamic);
   $("chkHoverExpand").checked = Boolean(c.hoverExpand);
   $("chkFloat").checked = c.floatEnabled !== false;
+  $("chkShakeToSkip").checked = c.shakeToSkip !== false;
   $("chkReducedMotion").checked = Boolean(c.reducedMotion);
   $("chkLaunchStartup").checked = Boolean(state.autoStart);
   $("chkGameAutoDetect").checked = Boolean(c.gameMode.autoDetectFullscreen);

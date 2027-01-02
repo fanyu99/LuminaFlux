@@ -30,6 +30,7 @@ class ConfigPhase2Tests(unittest.TestCase):
     def test_defaults_and_invalid_normalization(self) -> None:
         cfg = cfg_mod.normalize_config({})
         self.assertFalse(cfg["reducedMotion"])
+        self.assertTrue(cfg["shakeToSkip"])
         self.assertNotIn("orbDefaultEdge", cfg)
         self.assertTrue(cfg["gameMode"]["autoDetectFullscreen"])
         self.assertTrue(cfg["gameMode"]["clickThrough"])
@@ -38,6 +39,7 @@ class ConfigPhase2Tests(unittest.TestCase):
 
         bad = cfg_mod.normalize_config({
             "reducedMotion": 1,
+            "shakeToSkip": 0,
             "orbDefaultEdge": "diagonal",
             "gameMode": {
                 "autoDetectFullscreen": False,
@@ -46,6 +48,7 @@ class ConfigPhase2Tests(unittest.TestCase):
             },
         })
         self.assertTrue(bad["reducedMotion"])
+        self.assertFalse(bad["shakeToSkip"])
         self.assertNotIn("orbDefaultEdge", bad)
         self.assertFalse(bad["gameMode"]["autoDetectFullscreen"])
         self.assertEqual(bad["gameMode"]["includeProcesses"], ["CS2.exe"])
@@ -54,18 +57,21 @@ class ConfigPhase2Tests(unittest.TestCase):
     def test_save_config_merges_game_mode_partially(self) -> None:
         cfg_mod.save_config({
             "reducedMotion": True,
+            "shakeToSkip": False,
             "gameMode": {"includeProcesses": ["eldenring.exe"]},
         })
         updated = cfg_mod.save_config({
             "gameMode": {"clickThrough": False},
         })
         self.assertTrue(updated["reducedMotion"])
+        self.assertFalse(updated["shakeToSkip"])
         self.assertFalse(updated["gameMode"]["clickThrough"])
         self.assertTrue(updated["gameMode"]["autoDetectFullscreen"])
         self.assertEqual(updated["gameMode"]["includeProcesses"], ["eldenring.exe"])
 
         reset = cfg_mod.reset_config()
         self.assertFalse(reset["reducedMotion"])
+        self.assertTrue(reset["shakeToSkip"])
         self.assertTrue(reset["gameMode"]["clickThrough"])
         self.assertEqual(reset["gameMode"]["includeProcesses"], [])
 

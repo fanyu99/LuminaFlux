@@ -109,6 +109,8 @@ html.demo-stage body.theme-light {
 }
 
 .stage-3d {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   display: flex;
@@ -2368,6 +2370,278 @@ body.theme-light .pill-notif-dock-icon {
 
 .liquid-cloud.mode-bubble.has-unread.game-mode .bubble-badge {
   animation: none !important;
+}
+
+/* =========================================================================
+   Prism Water-Wave Shake-to-Change-Song Effects
+   ========================================================================= */
+.shake-filter-defs {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.shake-stage-fx {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  contain: layout style paint;
+}
+
+.liquid-cloud.is-shaking {
+  animation: none !important;
+}
+
+.shake-fx-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+  contain: layout style paint;
+}
+
+.shake-slosh-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.liquid-cloud.is-shaking .shake-slosh-layer {
+  opacity: 1;
+}
+
+.shake-blob {
+  position: absolute;
+  border-radius: 999px;
+  opacity: 0.62;
+}
+
+.liquid-cloud.is-shaking .shake-blob {
+  will-change: transform;
+}
+
+.shake-blob-1 {
+  width: 180px;
+  height: 140px;
+  left: -44px;
+  top: -48px;
+  background: radial-gradient(circle, rgba(var(--accent-1-rgb), 0.72) 0%, transparent 70%);
+}
+
+.shake-blob-2 {
+  width: 175px;
+  height: 138px;
+  right: -44px;
+  bottom: -48px;
+  background: radial-gradient(circle, rgba(var(--accent-2-rgb), 0.68) 0%, transparent 70%);
+}
+
+.shake-blob-3 {
+  width: 140px;
+  height: 116px;
+  left: 30%;
+  top: 12%;
+  opacity: 0.44;
+  background: radial-gradient(circle, rgba(var(--accent-3-rgb), 0.65) 0%, transparent 70%);
+}
+
+.shake-internal-wave {
+  position: absolute;
+  inset: -8%;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    transparent 30%,
+    rgba(255, 255, 255, 0.34) 48%,
+    rgba(var(--accent-1-rgb), 0.24) 58%,
+    transparent 74%
+  );
+  transform: scale(0.42);
+}
+
+.shake-internal-wave.ripple-go {
+  animation: internalWavePulse var(--wave-dur, 0.64s) cubic-bezier(0.18, 0.88, 0.32, 1) var(--wave-delay, 0ms) forwards;
+}
+
+@keyframes internalWavePulse {
+  0% {
+    opacity: 0.78;
+    transform: translateX(var(--wave-shift, 0px)) scale(0.42);
+  }
+  45% {
+    opacity: 0.48;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(calc(var(--wave-shift, 0px) * -1.15)) scale(1.18);
+  }
+}
+
+.shake-prism-sweep {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.shake-prism-sweep::before {
+  content: "";
+  position: absolute;
+  top: -35%;
+  left: -65%;
+  width: 48%;
+  height: 170%;
+  transform: rotate(22deg);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(var(--accent-1-rgb), 0.20) 28%,
+    rgba(255, 255, 255, 0.44) 50%,
+    rgba(var(--accent-2-rgb), 0.22) 72%,
+    transparent 100%
+  );
+  opacity: 0;
+}
+
+.shake-prism-sweep.sweeping::before {
+  animation: prismSweepAnim 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes prismSweepAnim {
+  0% {
+    left: -65%;
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.92;
+  }
+  100% {
+    left: 135%;
+    opacity: 0;
+  }
+}
+
+/* Edge bubble top mini drag handle (shown only when shake-to-skip is enabled) */
+.bubble-drag-handle {
+  display: none;
+  position: absolute;
+  top: -15px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: auto;
+  height: 16px;
+  margin: 0;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.30);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  z-index: 30;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42);
+  cursor: move;
+}
+
+.bubble-drag-handle:active {
+  cursor: move;
+}
+
+.bubble-drag-handle i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.80);
+}
+
+body.theme-light .bubble-drag-handle {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.16);
+}
+
+body.theme-light .bubble-drag-handle i {
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.liquid-cloud.mode-bubble.shake-enabled:not(.game-mode) .bubble-drag-handle {
+  display: flex;
+}
+
+/* Edge bubble disc whip spin */
+.edge-ball-whip {
+  animation: edgeWhipSpin 0.56s cubic-bezier(0.2, 1.05, 0.32, 1) forwards !important;
+}
+
+@keyframes edgeWhipSpin {
+  0% { transform: rotate(0deg) scale(1); }
+  35% { transform: rotate(210deg) scale(0.88); }
+  72% { transform: rotate(385deg) scale(1.06); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+
+/* Liquid track slip animations (card & pill) */
+.track-slip-out-left {
+  animation: trackSlipOutLeft 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.track-slip-out-right {
+  animation: trackSlipOutRight 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.track-slip-in-right {
+  animation: trackSlipInRight 0.42s cubic-bezier(0.18, 1.14, 0.32, 1) forwards;
+}
+
+.track-slip-in-left {
+  animation: trackSlipInLeft 0.42s cubic-bezier(0.18, 1.14, 0.32, 1) forwards;
+}
+
+@keyframes trackSlipOutLeft {
+  0% { opacity: 1; transform: translateX(0) scale(1) skewX(0deg); filter: blur(0px); }
+  100% { opacity: 0; transform: translateX(-18px) scale(0.9) skewX(-6deg); filter: blur(4px); }
+}
+
+@keyframes trackSlipOutRight {
+  0% { opacity: 1; transform: translateX(0) scale(1) skewX(0deg); filter: blur(0px); }
+  100% { opacity: 0; transform: translateX(18px) scale(0.9) skewX(6deg); filter: blur(4px); }
+}
+
+@keyframes trackSlipInRight {
+  0% { opacity: 0; transform: translateX(20px) scale(0.88) skewX(6deg); filter: blur(5px); }
+  100% { opacity: 1; transform: translateX(0) scale(1) skewX(0deg); filter: blur(0px); }
+}
+
+@keyframes trackSlipInLeft {
+  0% { opacity: 0; transform: translateX(-20px) scale(0.88) skewX(-6deg); filter: blur(5px); }
+  100% { opacity: 1; transform: translateX(0) scale(1) skewX(0deg); filter: blur(0px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shake-internal-wave,
+  .shake-prism-sweep::before,
+  .edge-ball-whip,
+  .track-slip-out-left,
+  .track-slip-out-right,
+  .track-slip-in-right,
+  .track-slip-in-left {
+    animation: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

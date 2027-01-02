@@ -9,7 +9,25 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <svg class="shake-filter-defs" aria-hidden="true">
+    <defs>
+      <filter id="liquid-glass-warp" x="-8%" y="-12%" width="116%" height="124%" color-interpolation-filters="sRGB">
+        <feTurbulence id="warpTurbulence" type="fractalNoise" baseFrequency="0.018 0.042" numOctaves="1" seed="7" result="noise" />
+        <feDisplacementMap id="warpDisplacement" in="SourceGraphic" in2="noise" scale="0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
   <div id="stage" class="stage">
+    <svg id="shakeStageFxSvg" class="shake-stage-fx" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="shakeWaterWaveGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
+          <stop offset="48%" stop-color="var(--accent-1)" stop-opacity="0.78" />
+          <stop offset="100%" stop-color="var(--accent-2)" stop-opacity="0.82" />
+        </linearGradient>
+      </defs>
+      <g id="shakeRippleGroup"></g>
+    </svg>
     <div id="stage3d" class="stage-3d">
     <div id="cloudShell" class="liquid-cloud mode-pill float-card float-cycle-a" data-mode="pill">
       <div id="bgImageLayer" class="bg-image-layer hidden" aria-hidden="true">
@@ -23,6 +41,16 @@
         </div>
       </div>
       <div id="notifyRimPulse" class="notify-rim-pulse" aria-hidden="true"></div>
+      <div class="shake-fx-clip" aria-hidden="true">
+        <div class="shake-slosh-layer">
+          <div id="shakeBlob1" class="shake-blob shake-blob-1"></div>
+          <div id="shakeBlob2" class="shake-blob shake-blob-2"></div>
+          <div id="shakeBlob3" class="shake-blob shake-blob-3"></div>
+        </div>
+        <div id="shakeInternalWave1" class="shake-internal-wave"></div>
+        <div id="shakeInternalWave2" class="shake-internal-wave"></div>
+        <div id="shakePrismSweep" class="shake-prism-sweep"></div>
+      </div>
       <!-- VIEW 1: PILL (胶囊态 - 默认启动态，展示单行实时同步歌词) -->
       <div id="pillView" class="view pill-view">
         <div id="pillDragHandle" class="drag-handle pill-drag-handle" title="按住此处拖动 LuminaFlux"><span></span></div>
@@ -197,6 +225,9 @@
 
       <!-- VIEW 3: MINI EDGE BUBBLE (贴边迷你球 - 仅展示封面与播放动态状态，不展示歌词) -->
       <div id="bubbleView" class="view bubble-view hidden">
+        <div id="bubbleDragHandle" class="drag-handle bubble-drag-handle" title="按住拖动贴边球位置">
+          <i></i><i></i><i></i>
+        </div>
         <span id="bubblePulseRing" class="bubble-pulse-ring"></span>
         <span id="bubbleNotifRing" class="bubble-notif-ring" aria-hidden="true"></span>
         <span id="bubbleBadge" class="bubble-badge" aria-hidden="true">0</span>
@@ -256,6 +287,7 @@
   <script src="vendor/range-slider-element.js"></script>
   <script src="liquid_gl.js"></script>
   <script src="notifications.js"></script>
+  <script src="shake.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

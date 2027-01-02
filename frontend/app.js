@@ -86,11 +86,26 @@
 
     bubbleCover: document.getElementById("bubbleCover"),
     bubbleCoverFallback: document.getElementById("bubbleCoverFallback"),
+    bubbleDragHandle: document.getElementById("bubbleDragHandle"),
     bubbleProgressRing: document.getElementById("bubbleProgressRing"),
     bubblePulseRing: document.getElementById("bubblePulseRing"),
     bubbleNotifRing: document.getElementById("bubbleNotifRing"),
     bubbleBadge: document.getElementById("bubbleBadge"),
     bubbleWave: document.getElementById("bubbleWave"),
+
+    shakeStageFxSvg: document.getElementById("shakeStageFxSvg"),
+    shakeRippleGroup: document.getElementById("shakeRippleGroup"),
+    shakePrismSweep: document.getElementById("shakePrismSweep"),
+    shakeInternalWave1: document.getElementById("shakeInternalWave1"),
+    shakeInternalWave2: document.getElementById("shakeInternalWave2"),
+    shakeBlob1: document.getElementById("shakeBlob1"),
+    shakeBlob2: document.getElementById("shakeBlob2"),
+    shakeBlob3: document.getElementById("shakeBlob3"),
+    warpTurbulence: document.getElementById("warpTurbulence"),
+    warpDisplacement: document.getElementById("warpDisplacement"),
+    cardTrackRow: document.querySelector("#cardMusicPane .track-row"),
+    pillCoverWrap: document.querySelector("#pillView .pill-cover-wrap"),
+    pillText: document.querySelector("#pillView .pill-text"),
 
     pillNotifDockWrap: document.getElementById("pillNotifDockWrap"),
     pillNotifDock: document.getElementById("pillNotifDock"),
@@ -175,6 +190,7 @@
       showLyricsPanel: false,
       hoverExpand: true,
       floatEnabled: true,
+      shakeToSkip: true,
       reducedMotion: false,
       gameMode: {
         autoDetectFullscreen: true,
@@ -302,6 +318,7 @@
   const liquid = new window.LiquidGL(els.canvas, els.shell);
   liquid.onShellRect = (x, y, w, h, r) => {
     if (state.morphResizing) return;
+    if (typeof shakeCtrl !== "undefined" && shakeCtrl && shakeCtrl.isActive()) return;
     const a = api();
     if (a && a.update_backdrop_clip) {
       const radius = typeof r === "number" && isFinite(r) ? r : currentRadius();
@@ -793,7 +810,14 @@
     root.setProperty("--glass-blur", `${c.blur.toFixed(1)}px`);
 
     applyFloatEnabled(c.floatEnabled !== false);
-    if (els.shell) els.shell.classList.toggle("is-dynamic", Boolean(c.liquidDynamic));
+    c.shakeToSkip = c.shakeToSkip !== false;
+    if (els.shell) {
+      els.shell.classList.toggle("is-dynamic", Boolean(c.liquidDynamic));
+      els.shell.classList.toggle("shake-enabled", Boolean(c.shakeToSkip) && !state.gameMode.active);
+    }
+    if (typeof shakeCtrl !== "undefined" && shakeCtrl) {
+      shakeCtrl.setEnabled(c.shakeToSkip);
+    }
     els.pinBtn.classList.toggle("active", Boolean(c.pinned));
     els.lyricsToggleBtn.classList.toggle("active", Boolean(c.showLyricsPanel));
     els.lyricsPanel.classList.toggle("hidden", !c.showLyricsPanel);
@@ -1295,6 +1319,7 @@
   async function setMode(nextMode, impulse = true, edgeOverride = null) {
     const normalized = normalizeMode(nextMode);
     if (!normalized) return;
+    if (typeof shakeCtrl !== "undefined" && shakeCtrl) shakeCtrl.reset();
     nextMode = normalized;
     const validEdge = normalizeEdge(edgeOverride);
     if (validEdge) applyEdgeState(validEdge);
@@ -2093,12 +2118,14 @@
       if (state.mode === "pill" && !e.target.closest("#pillDragHandle")) return;
       // In expanded card mode, ONLY allow dragging from the top grip handle or header bar
       if (state.mode === "expanded" && !e.target.closest("#cardDragHandle, .card-header")) return;
+      // In bubble mode with shake-to-skip enabled, ONLY allow dragging from the mini top handle
+      if (state.mode === "bubble" && state.config.shakeToSkip !== false && !state.gameMode.active && !e.target.closest("#bubbleDragHandle")) return;
 
       if (state.isMorphing) cancelActiveMorph(true);
       dragging = true;
       state.isDragging = true;
       moved = false;
-      dragThreshold = e.target.closest("#pillDragHandle, #cardDragHandle") ? 3 : 8;
+      dragThreshold = e.target.closest("#pillDragHandle, #cardDragHandle, #bubbleDragHandle") ? 3 : 8;
       clearTimeout(state.hoverExpandTimer);
       clearTimeout(state.idleCollapseTimer);
 
@@ -2166,9 +2193,76 @@
     els.shell.addEventListener("pointercancel", endDrag);
   })();
 
+  const shakeCtrl = (window.LuminaShake && typeof window.LuminaShake.createShakeController === "function")
+    ? window.LuminaShake.createShakeController({
+        stageEl: els.stage,
+        shellEl: els.shell,
+        svgEl: els.shakeStageFxSvg,
+        rippleGroupEl: els.shakeRippleGroup,
+        prismSweepEl: els.shakePrismSweep,
+        internalWave1El: els.shakeInternalWave1,
+        internalWave2El: els.shakeInternalWave2,
+        blobs: [els.shakeBlob1, els.shakeBlob2, els.shakeBlob3],
+        warpTurbulenceEl: els.warpTurbulence,
+        warpDisplacementEl: els.warpDisplacement,
+        getMode: () => state.mode,
+        getEdge: () => state.edge,
+        canShake: () => (
+          state.config.shakeToSkip !== false &&
+          !state.gameMode.active &&
+          !(state.notification && state.notification.expanded) &&
+          !state.isDragging &&
+          !state.isMorphing &&
+          (state.mode !== "expanded" || state.activeTab === "music")
+        ),
+        isReducedMotion: isReducedMotionActive,
+        onSkip: ({ step = 1 } = {}) => {
+          if (state.media.connected) {
+            const a = api();
+            if (step < 0) {
+              if (a && a.prev_track) a.prev_track().catch(() => {});
+              if (isReducedMotionActive()) showToast("已切换上一首");
+            } else {
+              if (a && a.next_track) a.next_track().catch(() => {});
+              if (isReducedMotionActive()) showToast("已切换下一首");
+            }
+          } else {
+            showToast("未检测到可切换的媒体源");
+          }
+        },
+        onBubbleTap: () => {
+          state.notification.lastBubblePointerUpAt = Date.now();
+          if (state.gameMode.active) return;
+          if (state.notification.enabled && getTotalUnreadCount() > 0) {
+            reopenLatestNotification();
+          } else {
+            setMode("expanded");
+          }
+        },
+        onPointerInteractionStart: () => {
+          clearTimeout(state.hoverExpandTimer);
+          clearTimeout(state.idleCollapseTimer);
+        },
+        onPointerInteractionEnd: () => {
+          scheduleCollapse();
+        },
+        onLiquidImpulse: (x, y) => {
+          if (!isReducedMotionActive() && state.mode !== "bubble" && !state.gameMode.active) {
+            liquid.setPointer(x, y);
+          }
+        },
+        getTrackTargets: () => ({
+          cardNodes: [els.cardTrackRow],
+          pillNodes: [els.pillCoverWrap, els.pillText],
+          bubbleNodes: [els.bubbleCover, els.bubbleCoverFallback],
+        }),
+      })
+    : null;
+
   // Clean click-to-expand on pill body (outside drag handle and buttons)
   els.pillView.addEventListener("click", (e) => {
     if (state.mode !== "pill" || state.isDragging) return;
+    if (shakeCtrl && shakeCtrl.shouldSuppressClick()) return;
     if (e.target.closest("button, input, label, #pillDragHandle")) return;
     setMode("expanded");
   });
@@ -3009,6 +3103,8 @@
     if (visible) {
       state.activeLyricIdx = -1;
       updateLiveProgressAndLyrics();
+    } else if (shakeCtrl) {
+      shakeCtrl.reset();
     }
   }
 
@@ -3739,6 +3835,7 @@
   if (els.bubbleView) {
     els.bubbleView.addEventListener("click", (e) => {
       if (Date.now() - state.notification.lastBubblePointerUpAt < 350) return;
+      if (shakeCtrl && shakeCtrl.shouldSuppressClick()) return;
       if (state.gameMode.active) return;
       e.stopPropagation();
       if (state.notification.enabled && getTotalUnreadCount() > 0) {
@@ -3760,10 +3857,14 @@
       ...payload,
       active,
     };
-    if (els.shell) els.shell.classList.toggle("game-mode", active);
+    if (els.shell) {
+      els.shell.classList.toggle("game-mode", active);
+      els.shell.classList.toggle("shake-enabled", Boolean(state.config.shakeToSkip !== false) && !active);
+    }
     syncProgressTimer();
 
     if (active) {
+      if (shakeCtrl) shakeCtrl.reset();
       if (state.notification && state.notification.expanded) {
         stopNotificationCountdown();
         state.notification.expanded = false;
@@ -3813,6 +3914,7 @@
 
   // External bridge API aligned with reference FluidCloudAPI
   window.FluidCloudAPI = {
+    triggerShakeNext: (opts) => (shakeCtrl ? shakeCtrl.triggerShakeNext(opts) : false),
     setBgOpacity: (val) => {
       const v = Math.max(0, Math.min(1, Number(val) || 0));
       state.config.bgOpacity = v;
